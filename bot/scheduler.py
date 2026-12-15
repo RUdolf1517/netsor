@@ -43,7 +43,7 @@ async def consume(fetch, handle, retry_after, has_media):
 
     async with asyncio.TaskGroup() as group:
         while True:
-            # Telegram acknowledges everything below offset, including other chats.
+            # Advance the local cursor only through completed work.
             while pending:
                 uid = next(iter(pending))
                 if not pending[uid][1].done():

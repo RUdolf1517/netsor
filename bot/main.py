@@ -14,11 +14,11 @@ from aiogram.exceptions import (
 )
 from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup
 
+from . import inbox
 from .i18n import select, tr
 from .ipc import rpc
 from .menu import command, date, group, menu
 from .records import attachment, board, capture
-from . import inbox
 
 UPDATES = [
     "business_connection",
