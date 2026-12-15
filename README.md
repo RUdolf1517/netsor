@@ -1,41 +1,73 @@
-# NETSOR
+<div align="center">
 
-A personal Telegram Business archive for one account on your own Linux server. Keep message versions, restore attachments, and send encrypted chess files to a private Telegram group.
+# ♞ NETSOR
 
-**Experimental. Use synthetic messages only.** [Shachofen V2](https://github.com/RUdolf1517/shachofen/tree/f666d2b46e13423077bd0984588ebbc6ca177dff) is an unaudited draft. Keep your originals.
+**A self-hosted message archive for Telegram Business**
 
-## Install
+Save message versions and attachments. Restore them privately.<br>
+Your archive group receives encrypted chess games in PGN files.
 
-Start with a trusted checkout on a systemd VPS. Have your bot token and your **personal numeric Telegram ID** ready. The installer prompts for both if there is no local `.env`.
+[![CI](https://github.com/RUdolf1517/netsor/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/RUdolf1517/netsor/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-MIT-247865)](LICENSE)
+[![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](docs/development.md)
+[![Rust](https://img.shields.io/badge/Rust-1.88%2B-9B462C?logo=rust&logoColor=white)](docs/development.md)
+[![Docker](https://img.shields.io/badge/Docker-Compose-1769AA?logo=docker&logoColor=white)](docs/install.md#docker)
 
-| Choose one | Requirements | Run from the repository |
-| --- | --- | --- |
-| Docker | Docker Engine and Compose v2 or newer | `./scripts/vps.sh docker` |
-| Native | Python 3.12, Rust 1.88+, Cairo and build tools | `./scripts/vps.sh native` |
+[Quick start](#quick-start) · [Connect Telegram](#connect-telegram) · [Updates](#updates) · [Bot commands](docs/bot.md)
 
-Both paths use Git, Python 3 on the host and sudo. See [VPS setup](docs/install.md) for packages, paths and troubleshooting. No inbound port is needed.
+</div>
+
+> [!WARNING]
+> **Experimental · synthetic messages only.** [Shachofen V2](https://github.com/RUdolf1517/shachofen/tree/f666d2b46e13423077bd0984588ebbc6ca177dff) is an unaudited draft. Keep your originals.
+
+## Quick start
+
+Choose one command on a Linux VPS with systemd, Bash, curl, Python 3 and sudo. **No Git or repository clone required.** Have your bot token and your personal numeric Telegram ID ready.
+
+### 🐳 Docker
+
+Requires Docker Engine and the Compose plugin. Python and Rust build dependencies stay inside the image build.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/RUdolf1517/netsor/main/install.sh | bash -s -- docker
+```
+
+### 🐧 Native
+
+Requires Python 3.12 with venv, Rust 1.88+, a C compiler and Cairo.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/RUdolf1517/netsor/main/install.sh | bash -s -- native
+```
+
+Both commands run code from `main` and use elevated privileges for deployment. [Review the installer](install.sh) or follow the [step-by-step VPS guide](docs/install.md) before running it.
 
 ## Connect Telegram
 
-1. Enable account connections for the bot in @BotFather. Open the bot and send `/start`.
-2. Connect it in your Telegram Business settings. Select test conversations without auto-delete.
-3. Add the bot to a private archive group. Send `/destination` there and confirm in your private chat with the bot.
-4. Ask each contact to open the bot and opt in. Enable the conversation in **Settings → Chats and groups**.
+1. **Enable Business** in [BotFather](https://t.me/BotFather), then open your bot and send `/start`.
+2. **Connect your account** in Telegram Business settings. Select test chats without auto-delete.
+3. **Choose a private archive group.** Add the bot, send `/destination` there and confirm privately.
+4. **Get consent.** Each contact opens the bot and opts in. Enable their chat in **Settings → Chats and groups**.
 
-Choose English or Russian on the home screen. Change your preference anytime with `/language`.
+| In the bot | What you can do |
+| --- | --- |
+| 📦 **Archive** | Find previous versions by date, chat or ID. Restore Markdown and media privately. |
+| 🔐 **Security** | Grant or revoke decryption access per chat. Authors can delete their own records. |
+| ⚙️ **Settings** | Set retention, Markdown threshold and optional chess diagrams. |
+| 🌐 **Language** | Switch between English and Russian with `/language`. |
 
-## Manage the server
+Only messages received before deletion can be recovered. Telegram does not provide a general deletion feed for ordinary groups. View-once and self-destructing content are excluded.
 
-Open **Settings → Server** or send `/server` in your private chat. Only the owner can restart NETSOR or install a prepared update. Restarting affects both NETSOR services and leaves the VPS running.
+## Updates
 
-To prepare an update from your trusted main branch, run once on the VPS:
+Prepare the latest version on the VPS while the current one keeps running:
 
 ```bash
-./scripts/update.sh
+curl -fsSL https://raw.githubusercontent.com/RUdolf1517/netsor/main/install.sh | bash -s -- update
 ```
 
-Open `/server`, review the version, tap **Install** and confirm. NETSOR snapshots the database before switching. [Update and recovery guide](docs/operations.md)
+Open **Settings → Server** or send `/server`. Review the version, tap **Install** and confirm. NETSOR snapshots SQLite before switching. The owner can also restart both services here without rebooting the VPS.
 
-## More
+---
 
-[Bot commands](docs/bot.md) · [Security](SECURITY.md) · [Development and tests](docs/development.md) · [Changelog](CHANGELOG.md)
+[Installation](docs/install.md) · [Operations & recovery](docs/operations.md) · [Security](SECURITY.md) · [Development](docs/development.md) · [Changelog](CHANGELOG.md)

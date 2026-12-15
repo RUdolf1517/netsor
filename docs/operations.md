@@ -2,7 +2,9 @@
 
 ## Routine updates
 
-From your original, clean checkout, run `./scripts/update.sh`. This fast-forwards main from origin and builds a candidate for the installed mode. Use this shortcut only if you trust that remote to supply host installation code. No archive restart occurs during the build.
+For a standalone installation, run `bash netsor-install.sh update` from the directory where you saved the installer, or use the [one-line update command](../README.md#updates). It detects the installed mode and stages the current main branch without prompting for credentials. The active database, key and service configuration stay in place.
+
+From an original, clean Git checkout, run `./scripts/update.sh`. This fast-forwards main from origin and builds a candidate for the installed mode. Use this shortcut only if you trust that remote to supply host installation code. No archive restart occurs during the build.
 
 For a reviewed tag, check it out yourself and run the matching command:
 
