@@ -143,3 +143,39 @@ warns once, retries after five minutes and then daily. The owner can use
 /retrycleanup to make deferred deletions eligible now. Only successful
 deletions or a Telegram response that the post is missing clear the task.
 Old posts may require manual removal.
+
+## Monitoring and storage budgets
+
+Use /health, /queue and /diagnostics privately as the owner. The same
+panels are available from /server. PIN locks apply. RAM is Linux RSS of
+the engine alone. Codec status checks the initialized key and binary
+presence. An unconfirmed Telegram delivery needs manual inspection before
+retry. The throughput window includes the current and four previous UTC
+minute buckets. A pending job at least 15 minutes old with no recent
+completions triggers a warning. A long encoding can also trigger it.
+The bot checks once a minute and sends at most one generic warning every
+30 minutes per process, without record identifiers or queue contents.
+
+| Variable | Default | Scope |
+| --- | ---: | --- |
+| NETSOR_QUOTA_MIB | 0 | Engine admission budget for SQLite plus WAL. Zero disables the cap. |
+| NETSOR_MIN_FREE_MIB | 64 | Keep free on the database and backup volumes. Set in both environments. |
+| NETSOR_SCRATCH_FREE_MIB | 4 | Free reserve in the engine runtime directory. |
+| NETSOR_BACKUP_QUOTA_MIB | 0 | Total size under the private backup directory, including the next snapshot. Zero disables the cap. |
+| NETSOR_BACKUP_MARKER | unset | Absolute shared path ending in netsor-verified.timestamp, writable by the backup job and readable by the engine. |
+
+These are admission checks. Concurrent filesystem writes and SQLite overhead
+can exceed an estimate. Use a filesystem quota for a hard limit. New archives
+reserve an estimated 36 times the input plus 1 MiB for expansion and WAL
+overlap. The encoder checks scratch and each actual part separately.
+Administrative updates, acknowledgements and cleanup remain possible.
+Budget for both the next snapshot and all existing retained copies.
+The optional timestamp records the last verified backup created by the CLI.
+For Docker, mount the timestamp location into both environments.
+A dash indicates missing data.
+
+If a limit blocks intake, free space or raise the relevant budget and
+restart after changing environment variables. Pending inbox events remain
+stored. Telegram retains unacknowledged updates only for a limited time.
+Archive retention still applies. The pressure flag lasts 90 seconds after
+a rejected request. Inspect disk, WAL and scratch usage before retrying.

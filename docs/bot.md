@@ -12,6 +12,9 @@ Use the private chat with the bot for controls. NETSOR follows your Telegram lan
 | `/language` | Private | Switch English and Russian |
 | `/inbox` | Owner, private | Queue outcomes and deferred deletion count |
 | `/retrycleanup` | Owner, private | Retry deferred group deletions |
+| `/health` | Owner, private | Database and WAL size, free disk, engine RSS and verified backup time |
+| `/queue` | Owner, private | Inbox, oldest pending record, throughput, failed jobs, delivery and cleanup |
+| `/diagnostics` | Owner, private | Engine version, RPC compatibility, codec and error counters |
 | `/server` | Owner, private | Review versions, install a prepared update or restart NETSOR |
 | `/find ID` | Private | Open an accessible record |
 | `/date YYYY-MM-DD` | Private | Filter by archive date in UTC |

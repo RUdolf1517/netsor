@@ -341,9 +341,8 @@ pub async fn handle(
         }
         "alarm" => {
             let status = crate::health::report(db).await?;
-            let attention = status["pressure"] == true
-                || status["stalled"] == true
-                || status["codec"] == false;
+            let attention =
+                status["pressure"] == true || status["stalled"] == true || status["codec"] == false;
             return Ok(json!({"attention":attention}));
         }
         "metrics" => return crate::health::report(db).await,

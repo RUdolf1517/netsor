@@ -44,3 +44,45 @@ for limit in 512M 1G; do
     "$PWD/.venv/bin/python" -m tests.bench_media
 done
 ```
+
+## RPC and regression checks
+
+The Python operation client sends version 2. The engine accepts unversioned
+and v1 requests during upgrades. Legacy settings frames keep their schema.
+Operation names and required field types are validated before dispatch.
+Unknown operations and malformed requests return invalid. An unsupported
+version returns version and the supported major. Denied actions return
+denied, rate limits return limited and unavailable storage returns storage
+or capacity. A capacity refusal leaves archive work pending without consuming
+its processing failure budget. Redacted operation diagnostics contain the
+operation, stable code and retry class. Never include request bodies in logs.
+
+PR tests use isolated databases and synthetic events. The deterministic
+fault tests replace the codec with a gated test double. Other integration
+tests exercise the pinned binary. Run the longer workloads separately with
+bash scripts/resource-tests.sh after building both release binaries.
+Each memory scope runs 100,000 encrypted inbox events or the 45 MB media
+round trip. Inspect systemd totals, latency, database growth and RSS in
+the journal. A nonzero exit means at least one scope failed.
+
+For weekly execution on a dedicated Linux test host, place these files under
+~/.config/systemd/user/ and adjust the checkout path. Enable with
+systemctl --user enable --now netsor-resilience.timer.
+
+```ini
+# netsor-resilience.service
+[Service]
+Type=oneshot
+WorkingDirectory=%h/netsor
+ExecStart=/bin/bash scripts/resource-tests.sh
+TimeoutStartSec=17h
+```
+
+```ini
+# netsor-resilience.timer
+[Timer]
+OnCalendar=Sun *-*-* 03:00:00
+Persistent=true
+[Install]
+WantedBy=timers.target
+```
