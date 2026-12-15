@@ -67,7 +67,7 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
                 NETSOR_MIN_FREE_MIB="99999999999",
             ),
         ):
-            process = await self.start_engine()
+            await self.start_engine()
             self.assertTrue((await request(user_id=123, op="status"))["root"])
             with self.assertRaisesRegex(RuntimeError, "version"):
                 await request(user_id=123, op="metrics", version=999)
@@ -79,7 +79,7 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(StoragePressure):
                 await rpc(123, "inbox_put", update_id=12, payload="{}")
             self.assertEqual((await rpc(123, "inbox_read"))["events"], [])
-            self.stop_engine(process)
+            self.stop_engine(self.process)
             os.environ["NETSOR_MIN_FREE_MIB"] = "0"
             await self.start_engine()
             metrics = await rpc(123, "metrics")
