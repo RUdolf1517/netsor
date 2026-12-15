@@ -225,6 +225,8 @@ class Archive(unittest.IsolatedAsyncioTestCase):
                 await rpc(1, "pin_set", code="620457")
                 await rpc(1, "lock")
                 with self.assertRaises(PermissionError):
+                    await rpc(1, "metrics")
+                with self.assertRaises(PermissionError):
                     await rpc(1, "list")
                 with self.assertRaises(PermissionError):
                     await rpc(1, "restore", id=items[0][0])

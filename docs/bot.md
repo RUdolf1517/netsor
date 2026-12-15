@@ -6,12 +6,24 @@ Use the private chat with the bot for controls. NETSOR follows your Telegram lan
 
 | Command | Where | Effect |
 | --- | --- | --- |
+| `/help` | Private | Show user commands with argument hints |
+| `/archive` | Private | Browse records visible to you |
+| `/deleted` | Private | Filter by deleted messages |
+| `/edited` | Private | Filter by edited messages |
+| `/media` | Private | Show records with attachments |
+| `/calendar` | Private | Pick a UTC date |
+| `/history ID` | Private | Show versions using the 24-character record ID from /archive |
+| `/id` | Private | Show your numeric Telegram ID |
+| `/privacy` | Private | Learn about collection, withdrawal and erasure |
 | `/start` | Private | Home and one-time owner activation for all available private Business chats |
 | `/security` | Private | Optional six-digit PIN, permissions and owner activity log |
 | `/lock` | Private | Lock PIN-protected access immediately |
 | `/language` | Private | Switch English and Russian |
 | `/inbox` | Owner, private | Queue outcomes and deferred deletion count |
 | `/retrycleanup` | Owner, private | Retry deferred group deletions |
+| `/health` | Owner, private | Database and WAL size, free disk, engine RSS and verified backup time |
+| `/queue` | Owner, private | Inbox, oldest pending record, throughput, failed jobs, delivery and cleanup |
+| `/diagnostics` | Owner, private | Engine version, RPC compatibility, codec and error counters |
 | `/server` | Owner, private | Review versions, install a prepared update or restart NETSOR |
 | `/find ID` | Private | Open an accessible record |
 | `/date YYYY-MM-DD` | Private | Filter by archive date in UTC |
@@ -24,6 +36,8 @@ Use the private chat with the bot for controls. NETSOR follows your Telegram lan
 | `/threshold 2000` | Owner, private | Set Markdown threshold to 1–100000 characters |
 | `/grant USER_ID CHAT_ID` | Owner, private | Allow decryption of all stored versions from one chat |
 | `/revoke USER_ID CHAT_ID` | Owner, private | Remove the grant |
+
+The bot syncs private command descriptions at startup in English and Russian. Telegram selects the menu language. Use /language for bot replies. The archive filters respect existing access rights.
 
 Set CHAT_ID to 0 to manage the group administrator role. The role alone grants no decryption or server permissions. A group operator must also be a Telegram administrator of the group. Grant the bot sufficient visibility to verify administrators and receive ordinary group messages.
 

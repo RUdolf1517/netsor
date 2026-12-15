@@ -53,3 +53,35 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.start_engine())["retention_days"], 60)
             self.assertEqual((await rpc(456, "language"))["lang"], "en")
             self.stop_engine(self.process)
+
+    async def test_contract_and_disk_pressure(self):
+        from bot.ipc import StoragePressure, request
+
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.dict(
+                os.environ,
+                NETSOR_OWNER_ID="123",
+                NETSOR_RUNTIME_DIR=folder,
+                NETSOR_DATABASE_PATH=folder + "/db",
+                NETSOR_MIN_FREE_MIB="99999999999",
+            ),
+        ):
+            await self.start_engine()
+            self.assertTrue((await request(user_id=123, op="status"))["root"])
+            with self.assertRaisesRegex(RuntimeError, "version"):
+                await request(user_id=123, op="metrics", version=999)
+            with self.assertRaises(ValueError):
+                await rpc(123, "save", chat="invalid")
+            with self.assertRaises(PermissionError):
+                await rpc(456, "metrics")
+            self.assertTrue((await rpc(123, "metrics"))["pressure"])
+            with self.assertRaises(StoragePressure):
+                await rpc(123, "inbox_put", update_id=12, payload="{}")
+            self.assertEqual((await rpc(123, "inbox_read"))["events"], [])
+            self.stop_engine(self.process)
+            os.environ["NETSOR_MIN_FREE_MIB"] = "0"
+            await self.start_engine()
+            metrics = await rpc(123, "metrics")
+            self.assertFalse(metrics["pressure"])
+            self.assertEqual(metrics["protocol"], 2)

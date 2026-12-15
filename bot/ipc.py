@@ -6,6 +6,10 @@ import os
 from pathlib import Path
 
 
+class StoragePressure(RuntimeError):
+    """Retry without consuming the event's processing failure budget."""
+
+
 async def request(*, upload=None, download=None, **fields) -> dict:
     socket = Path(os.environ["NETSOR_RUNTIME_DIR"]) / "engine.sock"
     request = json.dumps(fields).encode()
@@ -33,6 +37,10 @@ async def request(*, upload=None, download=None, **fields) -> dict:
             writer.close()
             await writer.wait_closed()
     match result.get("error"):
+        case "capacity":
+            raise StoragePressure("engine storage pressure")
+        case "version":
+            raise RuntimeError("unsupported RPC version")
         case "limited":
             raise BlockingIOError("restore request limit")
         case "denied":
@@ -50,7 +58,7 @@ async def settings(user_id, change=None):
 
 
 async def rpc(user_id, op, **kwargs):
-    return await request(user_id=user_id, op=op, **kwargs)
+    return await request(user_id=user_id, op=op, version=2, **kwargs)
 
 
 if __name__ == "__main__":
