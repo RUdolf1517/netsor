@@ -1,0 +1,28 @@
+# Development
+
+Use Python 3.12, Rust 1.88 or newer with rustfmt and Clippy, a C compiler, Git and Cairo on Linux.
+
+```bash
+python3.12 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+cargo build --locked
+scripts/build-codec.sh
+mkdir -p -m700 .run
+NETSOR_RUNTIME_DIR="$PWD/.run" NETSOR_SHACHOFEN_BIN="$PWD/target/shachofen/release/shachofen" cargo test --locked -- --include-ignored
+.venv/bin/python -m unittest discover -s tests -v
+.venv/bin/ruff check bot tests
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+```
+
+The Python integration tests use a temporary private socket and synthetic events. Tests requiring Shachofen are skipped if the CLI is absent. Rust tests use smaller chunks to exercise multipart paths. The host controller test substitutes service commands in a temporary directory.
+
+For a Docker build run `scripts/codec-source.sh` first, then `docker build -t netsor:dev .`. The source script exports the pinned upstream tree to target/codec-src.tar. Both codec scripts accept a path to a clean local checkout at the pinned revision. For vps.sh set NETSOR_CODEC_SOURCE to that path.
+
+## Data flow
+
+Python receives Telegram updates and sends bounded JSON frames over a Unix socket to Rust. The engine enforces permissions and stores settings, event indices and jobs in SQLite. The input ZIP holds metadata, entities, original text, optional Markdown and attachment bytes. AES-256-GCM protects queued data and wraps a random key per entry.
+
+The worker splits input into 3 MiB chunks. Each encrypted part contains a NETSOR1 header with record ID, sequence, total and SHA-256. Shachofen runs with --format v2 --ecc 0. Every part is decoded and compared byte for byte before publication. Failed jobs retry with increasing delays. The SDK binary format is separate from the CLI PGN carrier.
+
+A manual engine process requires NETSOR_OWNER_ID, NETSOR_RUNTIME_DIR and NETSOR_DATABASE_PATH. Add NETSOR_MASTER_KEY_FILE and an absolute NETSOR_SHACHOFEN_BIN for archive support. The bot reads .env and accepts NETSOR_BOT_TOKEN or NETSOR_BOT_TOKEN_FILE. Run both under the same dedicated UID. A standalone process has no VPS controls.

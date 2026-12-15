@@ -1,0 +1,25 @@
+[Unit]
+Description=NETSOR Telegram Business
+After=netsor-engine.service network-online.target
+Wants=netsor-engine.service network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=netsor
+Group=netsor
+WorkingDirectory=/opt/netsor/current
+EnvironmentFile=/etc/netsor/bot.env
+ExecStart=/opt/netsor/current/.venv/bin/python -B -m bot.main
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/netsor-control/inbox
+InaccessiblePaths=/var/lib/netsor
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

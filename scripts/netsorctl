@@ -1,0 +1,112 @@
+#!/bin/bash
+# Host-side controller. Paths and release names come from root-owned state only.
+set -euo pipefail
+umask 077
+state=/var/lib/netsor-control
+app=/opt/netsor
+data=/var/lib/netsor
+db=$data/archive.db
+inbox=$state/inbox
+exec 9>/run/netsor-maintenance.lock
+flock -w 60 9
+mode=$(<"$state/mode")
+[[ $mode == native || $mode == docker ]]
+write_state() {
+    printf '%s\n' "$2" > "$state/.$1"
+    chmod 644 "$state/.$1"
+    mv -Tf "$state/.$1" "$state/$1"
+}
+switch_release() {
+    [[ $1 =~ ^[a-zA-Z0-9._-]+$ && $1 != .* && -d $app/releases/$1 ]] || return 1
+    ln -sfnT "$app/releases/$1" "$app/next"
+    mv -Tf "$app/next" "$app/current"
+}
+stop_stack() {
+    if [[ $mode == native ]]; then
+        systemctl stop netsor-bot.service && systemctl stop netsor-engine.service
+    else
+        systemctl stop netsor-docker.service &&
+        (cd "$app/current" && docker compose --env-file compose.env down)
+    fi
+}
+start_stack() {
+    if [[ $mode == native ]]; then
+        systemctl start netsor-engine.service netsor-bot.service || return 1
+    else
+        systemctl start netsor-docker.service || return 1
+    fi
+    for _ in {1..60}; do
+        if [[ -d $inbox/online ]]; then return 0; fi
+        sleep 1
+    done
+    return 1
+}
+action=${1:-status}
+current=$(<"$state/current")
+staged=$(<"$state/staged")
+case "$action" in
+    status) printf 'Mode %s\nCurrent %s\nPrepared %s\nResult %s\n' "$mode" "$current" "$staged" "$(<"$state/result")"; exit 0 ;;
+    dispatch)
+        if rmdir "$inbox/restart" 2>/dev/null; then action=restart
+        elif [[ -n $staged ]] && rmdir "$inbox/update-$staged" 2>/dev/null; then action=update
+        else exit 0; fi
+        sleep 3 ;;
+    update|restart) ;;
+    *) echo 'Usage: netsorctl [status|restart|update]' >&2; exit 2 ;;
+esac
+if [[ $action == update ]]; then
+    [[ -n $staged && $staged != "$current" && -d $app/releases/$staged ]] || { echo 'No staged release.' >&2; exit 1; }
+fi
+write_state result busy
+trap 'write_state result failed' ERR
+stop_stack
+rmdir "$inbox/online" 2>/dev/null || true
+if [[ $action == update ]]; then
+    # Back up only while both processes are stopped. Keep the master key separate.
+    backup=/var/backups/netsor/$(date -u +%Y%m%dT%H%M%S%NZ)-$current
+    mkdir -m700 "$backup"
+    if [[ -f $db ]]; then
+        if ! runuser -u netsor -- python3 -I - "$db" > "$backup/archive.db" <<'PYBACKUP'
+import shutil,sqlite3,sys,tempfile
+with tempfile.TemporaryDirectory(dir="/var/lib/netsor") as tmp:
+    path=tmp+"/snapshot"
+    source=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True)
+    dest=sqlite3.connect(path)
+    source.backup(dest)
+    if dest.execute("PRAGMA quick_check").fetchone()!=("ok",):
+        raise SystemExit(1)
+    dest.close()
+    with open(path,"rb") as f:
+        shutil.copyfileobj(f,sys.stdout.buffer)
+PYBACKUP
+        then
+            start_stack || true
+            write_state result failed
+            exit 1
+        fi
+    fi
+    switch_release "$staged"
+fi
+if start_stack; then
+    if [[ $action == update ]]; then
+        write_state current "$staged"
+        write_state staged ""
+    fi
+    write_state result done
+elif [[ $action == update ]]; then
+    stop_stack
+    switch_release "$current"
+    rmdir "$inbox/online" 2>/dev/null || true
+    if [[ -f $backup/archive.db ]]; then
+        for suffix in '' -wal -shm; do
+            if [[ -e $db$suffix ]]; then mv -T "$db$suffix" "$backup/failed.db$suffix"; fi
+        done
+        install -o netsor -g netsor -m600 "$backup/archive.db" "$db"
+    fi
+    start_stack
+    write_state result rollback
+    exit 1
+else
+    write_state result failed
+    exit 1
+fi

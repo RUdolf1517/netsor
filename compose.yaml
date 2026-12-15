@@ -1,0 +1,39 @@
+name: netsor
+x-common: &common
+  image: netsor:${RELEASE:?missing release}
+  user: "${APP_UID:?missing uid}:${APP_GID:?missing gid}"
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: ["/tmp:mode=1777,nosuid,nodev"]
+  ulimits:
+    core: 0
+services:
+  engine:
+    <<: *common
+    command: ["netsor-engine"]
+    network_mode: none
+    env_file: /etc/netsor/engine.env
+    environment:
+      NETSOR_MASTER_KEY_FILE: /run/key
+      NETSOR_SHACHOFEN_BIN: /usr/local/bin/shachofen
+    volumes:
+      - /var/lib/netsor:/var/lib/netsor
+      - /etc/netsor/master.key:/run/key:ro
+      - /run/netsor-docker:/run/netsor
+    healthcheck:
+      test: ["CMD", "python", "-m", "bot.ipc"]
+      interval: 5s
+      timeout: 8s
+      retries: 12
+  bot:
+    <<: *common
+    env_file: /etc/netsor/bot.env
+    depends_on:
+      engine:
+        condition: service_healthy
+    volumes:
+      - /run/netsor-docker:/run/netsor
+      - /var/lib/netsor-control:/var/lib/netsor-control:ro
+      - /var/lib/netsor-control/inbox:/var/lib/netsor-control/inbox

@@ -1,0 +1,21 @@
+CREATE TABLE config(id INTEGER PRIMARY KEY CHECK(id=1),connection TEXT, destination INTEGER, verifier BLOB, owner INTEGER) STRICT;
+INSERT INTO config(id) VALUES(1);
+CREATE TABLE sources(chat INTEGER PRIMARY KEY, active INTEGER DEFAULT 0, consent INTEGER DEFAULT 0) STRICT;
+CREATE TABLE authors(chat INTEGER, uid INTEGER, PRIMARY KEY(chat,uid)) STRICT;
+CREATE TABLE grants(chat INTEGER, uid INTEGER, PRIMARY KEY(chat,uid)) STRICT;
+CREATE TABLE admins(uid INTEGER PRIMARY KEY) STRICT;
+CREATE TABLE entries(
+ id TEXT PRIMARY KEY, chat INTEGER NOT NULL, mid INTEGER NOT NULL,
+ author INTEGER NOT NULL, revision INTEGER NOT NULL, origin TEXT NOT NULL,
+ created INTEGER DEFAULT(unixepoch()), event TEXT, wrapped BLOB NOT NULL,
+ pending BLOB, retry INTEGER DEFAULT 0, failures INTEGER DEFAULT 0,
+ UNIQUE(origin,chat,mid,revision)
+) STRICT;
+CREATE INDEX versions ON entries(chat,mid,origin);
+CREATE TABLE parts(entry TEXT REFERENCES entries(id) ON DELETE CASCADE,
+ n INTEGER, pgn BLOB NOT NULL, state INTEGER DEFAULT 0, dest INTEGER, sent INTEGER,
+ PRIMARY KEY(entry,n)) STRICT;
+CREATE TABLE cleanup(dest INTEGER, sent INTEGER, PRIMARY KEY(dest,sent)) STRICT;
+CREATE TRIGGER purge BEFORE DELETE ON entries BEGIN
+ INSERT OR IGNORE INTO cleanup SELECT dest,sent FROM parts WHERE entry=old.id AND sent IS NOT NULL;
+END;

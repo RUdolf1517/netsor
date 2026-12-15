@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch for NETSOR maintenance requests
+
+[Path]
+PathChanged=/var/lib/netsor-control/inbox
+
+[Install]
+WantedBy=multi-user.target
