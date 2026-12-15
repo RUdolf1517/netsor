@@ -110,3 +110,34 @@ class Telegram(unittest.IsolatedAsyncioTestCase):
                 [("cleanup", None), ("defer_cleanup", 2), ("cleaned", 3), ("cleaned", 4)],
             )
             bot.send_message.assert_awaited_once()
+
+    def test_limit_during_download(self):
+        from bot.records import LimitedWriter
+
+        out = io.BytesIO()
+        sink = LimitedWriter(out)
+        sink.size = 44_999_999
+        sink.write(b"x")
+        with self.assertRaises(ValueError):
+            sink.write(b"y")
+        self.assertEqual(out.getvalue(), b"x")
+
+    async def test_durable_receipt(self):
+        import asyncio
+
+        from bot.inbox import Work, receive
+
+        update = Update(update_id=9, business_message=message(text="test"))
+        bot = AsyncMock()
+        bot.get_updates.side_effect = [[update], asyncio.CancelledError()]
+        wake = asyncio.Event()
+        with patch("bot.inbox.rpc", new_callable=AsyncMock) as call:
+            with self.assertRaises(asyncio.CancelledError):
+                await receive(bot, 1, [], wake)
+            self.assertTrue(wake.is_set())
+            self.assertEqual(call.await_args.args, (1, "inbox_put"))
+            self.assertEqual(bot.get_updates.await_args.kwargs["offset"], 10)
+            replay = Work(50, call.await_args.kwargs["payload"])
+            self.assertEqual(replay.update_id, 50)
+            self.assertEqual(replay.original.update_id, 9)
+            self.assertEqual(replay.business_message.from_user.id, 2)

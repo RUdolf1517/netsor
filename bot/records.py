@@ -1,10 +1,11 @@
 import base64
 import io
 import json
+import tempfile
 import zipfile
 from pathlib import Path
 
-from aiogram.types import BufferedInputFile
+from aiogram.types import BufferedInputFile, InputFile
 
 from .i18n import tr
 from .ipc import rpc, settings
@@ -57,7 +58,7 @@ def eligible(m):
     return bool(m.text or file)
 
 
-def bundle(m, threshold, media=None):
+def metadata(z, m, threshold):
     text = m.text or m.caption or ""
     file = attachment(m)
     meta = dict(
@@ -82,11 +83,15 @@ def bundle(m, threshold, media=None):
         f"# NETSOR · {m.message_id}\n\n- Чат {meta['chat_name']} ({m.chat.id})\n- Автор {meta['name']} ({meta['author']})\n- Время {meta['date']}\n- Версия {meta['edited'] or meta['date']}\n\n{m.md_text if text else ''}\n",
         f"# NETSOR · {m.message_id}\n\n- Chat {meta['chat_name']} ({m.chat.id})\n- Author {meta['name']} ({meta['author']})\n- Time {meta['date']}\n- Version {meta['edited'] or meta['date']}\n\n{m.md_text if text else ''}\n",
     )
+    z.writestr("metadata.json", json.dumps(meta, ensure_ascii=False))
+    if len(text) >= threshold:
+        z.writestr("message.md", body)
+
+
+def bundle(m, threshold, media=None):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
-        z.writestr("metadata.json", json.dumps(meta, ensure_ascii=False))
-        if len(text) >= threshold:
-            z.writestr("message.md", body)
+        metadata(z, m, threshold)
         if media is not None:
             z.writestr("media", media)
     return base64.b64encode(buf.getvalue()).decode()
@@ -125,31 +130,69 @@ async def capture(bot, owner, m, edited, revision):
     cfg = await settings(owner)
     if not (cfg["deletions"] or cfg["edits"]):
         return
-    media = None
     file = attachment(m)
-    if file:
-        if not cfg["media"]:
-            return
-        if file.file_size and file.file_size > 45_000_000:
+    if file and not cfg["media"]:
+        return
+    if file and file.file_size and file.file_size > 45_000_000:
+        raise ValueError("size")
+    with tempfile.TemporaryFile() as buf:
+        with zipfile.ZipFile(buf, "w") as z:
+            metadata(z, m, cfg["markdown_threshold"])
+            if file:
+                with z.open("media", "w") as out:
+                    sink = LimitedWriter(out)
+                    await bot.download(file, destination=sink, seek=False, timeout=180)
+                    if file.file_size is not None and sink.size != file.file_size:
+                        raise OSError("incomplete Telegram download")
+        size = buf.tell()
+        buf.seek(0)
+        await rpc(
+            owner,
+            "save",
+            **args,
+            mid=m.message_id,
+            revision=revision,
+            edited=edited,
+            media=file is not None,
+            size=size,
+            upload=buf,
+        )
+
+
+class LimitedWriter:
+    def __init__(self, dest):
+        self.dest = dest
+        self.size = 0
+
+    def write(self, data):
+        if self.size + len(data) > 45_000_000:
             raise ValueError("size")
-        media = (await bot.download(file, timeout=180)).getvalue()
-        if len(media) > 45_000_000:
-            raise ValueError("size")
-    await rpc(
-        owner,
-        "save",
-        **args,
-        mid=m.message_id,
-        revision=revision,
-        edited=edited,
-        media=media is not None,
-        data=bundle(m, cfg["markdown_threshold"], media),
-    )
+        self.size += len(data)
+        return self.dest.write(data)
+
+    def flush(self):
+        pass
+
+
+class ArchivedFile(InputFile):
+    def __init__(self, archive, name):
+        super().__init__(filename=name)
+        self.archive = archive
+
+    async def read(self, bot):
+        with self.archive.open("media") as stream:
+            while chunk := stream.read(self.chunk_size):
+                yield chunk
 
 
 async def restore(bot, uid, entry):
-    result = await rpc(uid, "restore", id=entry)
-    with zipfile.ZipFile(io.BytesIO(base64.b64decode(result["data"]))) as z:
+    with tempfile.TemporaryFile() as buf:
+        await rpc(uid, "restore", id=entry, stream=True, download=buf)
+        await send_archive(bot, uid, entry, buf)
+
+
+async def send_archive(bot, uid, entry, buf):
+    with zipfile.ZipFile(buf) as z:
         meta = json.loads(z.read("metadata.json"))
         if "message.md" in z.namelist():
             await bot.send_document(
@@ -178,7 +221,7 @@ async def restore(bot, uid, entry):
             ).name
             await bot.send_document(
                 uid,
-                BufferedInputFile(z.read("media"), filename=name),
+                ArchivedFile(z, name),
                 protect_content=True,
             )
 

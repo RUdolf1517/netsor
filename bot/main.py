@@ -14,11 +14,11 @@ from aiogram.exceptions import (
 )
 from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup
 
+from . import inbox
 from .i18n import select, tr
 from .ipc import rpc
 from .menu import command, date, group, menu
 from .records import attachment, board, capture
-from .scheduler import consume
 
 UPDATES = [
     "business_connection",
@@ -87,6 +87,13 @@ async def process(bot, owner, u):
     if not m or not m.from_user:
         return
     if m.chat.type == "private":
+        if u.message and m.from_user.id == owner and m.text in ("/inbox", "/retrycleanup"):
+            op = "cleanup_retry" if m.text == "/retrycleanup" else "inbox_status"
+            info = await rpc(owner, op)
+            lines = [f"{state} · {count}" for state, count in info["rows"]]
+            lines.append(f"cleanup · {info['deferred']}")
+            await bot.send_message(owner, "\n".join(lines))
+            return
         if u.message:
             await menu(bot, owner, m.from_user.id, command(m.text))
     elif m.chat.type in ("group", "supergroup"):
@@ -140,6 +147,7 @@ async def handle_update(bot, owner, u):
                     "Event unavailable or file too large.",
                 ),
             )
+            raise ValueError("unavailable event") from None
         else:
             uid = (
                 u.callback_query.from_user.id
@@ -178,14 +186,7 @@ def has_media(update):
 
 
 async def poll(bot, owner):
-    await consume(
-        lambda offset, timeout: bot.get_updates(
-            offset=offset, timeout=timeout, allowed_updates=UPDATES, request_timeout=40
-        ),
-        lambda update: handle_update(bot, owner, update),
-        TelegramRetryAfter,
-        has_media,
-    )
+    await inbox.run(bot, owner, UPDATES, handle_update, has_media)
 
 
 async def cleanup(bot, owner):

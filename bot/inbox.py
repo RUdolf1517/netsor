@@ -1,0 +1,102 @@
+"""Receive durably before acknowledging Telegram. Never replay claimed controls."""
+
+import asyncio
+import logging
+
+from aiogram.exceptions import TelegramRetryAfter
+from aiogram.types import Update
+
+from .ipc import rpc
+from .scheduler import consume
+
+
+class Work:
+    def __init__(self, seq, payload):
+        self.update_id = seq
+        self.original = Update.model_validate_json(payload)
+
+    def __getattr__(self, key):
+        return getattr(self.original, key)
+
+
+async def receive(bot, owner, allowed, wake):
+    offset = None
+    while True:
+        try:
+            updates = await bot.get_updates(
+                offset=offset, timeout=25, allowed_updates=allowed, request_timeout=40
+            )
+            for update in updates:
+                await rpc(
+                    owner,
+                    "inbox_put",
+                    update_id=update.update_id,
+                    payload=update.model_dump_json(exclude_none=True, by_alias=True),
+                )
+                offset = update.update_id + 1
+                wake.set()
+        except TelegramRetryAfter as error:
+            await asyncio.sleep(error.retry_after + 1)
+        except Exception:
+            logging.warning("Inbox unavailable; Telegram offset retained")
+            await asyncio.sleep(5)
+
+
+async def run(bot, owner, allowed, handle, has_media):
+    wake = asyncio.Event()
+
+    async def fetch(offset, timeout):
+        wake.clear()
+        rows = (await rpc(owner, "inbox_read", seq=offset or 0))["events"]
+        if not rows:
+            try:
+                await asyncio.wait_for(wake.wait(), timeout or 0.1)
+            except TimeoutError:
+                pass
+        return [Work(seq, payload) for seq, payload in rows]
+
+    async def dispatch(work):
+        seq = work.update_id
+        update = work.original
+        msg = update.message or update.edited_message
+        control = update.callback_query or (
+            msg and (msg.chat.id > 0 or (msg.text or "").startswith("/"))
+        )
+        # Commit an idempotent withdrawal before claiming the one-shot UI action.
+        if (
+            update.message and msg.from_user and not msg.sender_chat
+            and (msg.text or "").partition(" ")[0].partition("@")[0] == "/stop"
+            and (msg.chat.id < 0 or msg.chat.id == msg.from_user.id)
+        ):
+            await rpc(msg.from_user.id, "consent", chat=msg.chat.id, on=False)
+        if control and not (await rpc(owner, "inbox_claim", seq=seq))["claimed"]:
+            return
+        try:
+            await handle(bot, owner, update)
+        except Exception as error:
+            if control:
+                logging.warning("Control outcome uncertain; inspect /inbox")
+                return
+            if isinstance(error, TelegramRetryAfter):
+                raise
+            message = update.business_message or update.edited_business_message or msg
+            barrier = bool(
+                update.business_connection
+                or (message and message.message_auto_delete_timer_changed)
+            )
+            result = await rpc(
+                owner,
+                "inbox_error",
+                seq=seq,
+                barrier=barrier,
+                permanent=isinstance(error, PermissionError | ValueError),
+            )
+            if result.get("failed"):
+                logging.warning("Archive event failed; inspect /inbox")
+                return
+            raise
+        await rpc(owner, "inbox_done", seq=seq)
+
+    async with asyncio.TaskGroup() as group:
+        group.create_task(receive(bot, owner, allowed, wake))
+        group.create_task(consume(fetch, dispatch, TelegramRetryAfter, has_media))

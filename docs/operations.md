@@ -50,22 +50,96 @@ For manual recovery stop the path unit first. Stop netsor-bot and netsor-engine 
 - **Missing delivery** — inspect the destination for the record ID before retrying. Ambiguous Telegram responses may otherwise cause duplicates.
 - **Queue growing** — inspect free space, tmpfs, permissions and the engine log. Encoding runs in a single background worker.
 
+## Offline snapshots and export
+
+Use the release's Python 3.12 environment and engine. No bot token or running
+Telegram process is required. Set NETSOR_OWNER_ID, NETSOR_MASTER_KEY_FILE,
+NETSOR_SHACHOFEN_BIN and NETSOR_RUNTIME_DIR (an existing private directory)
+as for the engine. NETSOR_ENGINE defaults to netsor-engine on PATH.
+Run from the release directory as an account with read access to the key
+and database. Use a private, encrypted backup volume.
+
+```bash
+umask 077
+python -m bot.recovery backup /var/lib/netsor/archive.db /mnt/private/netsor --keep 7
+python -m bot.recovery verify "$SNAPSHOT"
+python -m bot.recovery restore "$SNAPSHOT" "$ENTRY_ID" ./restored.zip
+python -m bot.recovery restore "$SNAPSHOT" "$ENTRY_ID" ./external.zip --parts ./pgn
+```
+
+SNAPSHOT is the directory printed by backup. ENTRY_ID is the 24-character ID
+on the archive post. For external recovery place manifest.enc in SNAPSHOT,
+and the exact files named ID-1.pgn, ID-2.pgn and so on in ./pgn. The
+database is optional in that mode. The output is plaintext. Existing files
+are never overwritten. Preserve the master key separately, the owner ID and
+the pinned Shachofen binary. Backups made from earlier compatible NETSOR1
+databases use the same decoder. The manifest includes only completed items.
+Queued data is preserved in the full SQLite copy.
+
+The encrypted manifest authenticates the database digest and ordered PGN
+hashes. Verification checks the snapshot bytes and SQLite integrity. A local
+export also verifies the decoded content. Test exports regularly. SQLite
+metadata is not encrypted by the snapshot tool. Old copies may restore
+deleted entries and contain queued events. Restrict access and lifetime.
+
+For automatic snapshots, create a private /etc/netsor/backup.env with the
+variables above and absolute paths. Adjust the working directory and Python
+path to your installation. Example systemd units:
+
+```ini
+# /etc/systemd/system/netsor-backup.service
+[Unit]
+Description=Verified NETSOR archive snapshot
+RequiresMountsFor=/mnt/private/netsor
+[Service]
+Type=oneshot
+UMask=0077
+EnvironmentFile=/etc/netsor/backup.env
+WorkingDirectory=/opt/netsor/current
+ExecStart=/opt/netsor/current/.venv/bin/python -m bot.recovery backup /var/lib/netsor/archive.db /mnt/private/netsor --keep 7
+```
+
+```ini
+# /etc/systemd/system/netsor-backup.timer
+[Unit]
+Description=Daily NETSOR backup
+[Timer]
+OnCalendar=daily
+Persistent=true
+[Install]
+WantedBy=timers.target
+```
+
+Test the service once, then enable with sudo systemctl enable --now
+netsor-backup.timer. Only use a dedicated directory. Rotation runs after
+verification and only considers snapshot directories with a readable
+manifest authenticated by this owner's current key. Copies under prior
+keys need separate retention management.
+
 ## Interrupted work and retries
 
-Polling keeps up to 100 updates in memory. Different chats can make progress
-while one attachment downloads. Changes to settings, permissions and Business
-connections wait for earlier work. Telegram is acknowledged only through the
-completed prefix. A crash can replay later updates, so check the current state
-before repeating a control action. A repeatedly failing first update can stall
-the window. Inspect the input log and engine health before restarting.
+Telegram updates, including control messages, are encrypted and committed to
+SQLite before advancing the Telegram offset. This short-lived queue can contain
+events that are later excluded from the archive. Completed payloads are cleared.
+Event IDs and outcomes are retained for 48 hours from receipt. Pending work
+survives a restart. Independent chats can progress during one media download.
+Connection changes and chat timers preserve ordering. Investigate stalled
+barriers promptly. Normal archive jobs stop after five processing errors.
+Permanent unavailable events are marked failed immediately. RetryAfter delays
+are respected separately. The owner can inspect counts with /inbox.
+A claimed command may have run before a crash. Check its effect before
+manually repeating it. Claimed commands are never replayed automatically.
 
-Only one media capture runs at a time. The codec writes verified PGN parts
-individually. Until all parts are ready, the encrypted input remains queued
-and partial output is unavailable for delivery or restoration. Interrupted
-encodes start over. ZIP and JSON payloads still require memory proportional
-to the original attachment.
+Media is downloaded to an anonymous ZIP file, capped during transfer and
+sent in 64 KiB blocks over the private same-UID socket. Allow private scratch
+space for ZIPs and codec files. On tmpfs this counts against memory. New
+pending records use authenticated 3 MiB chunks. Old pending records still
+use their original format. Partial encodes are hidden until verified.
+Interrupted uploads roll back. Restores are verified in anonymous scratch
+files before the final access check and binary transfer.
 
-If Telegram refuses deletion, restore bot permissions in the archive group.
-The bot warns once per affected post and retries after five minutes, then
-daily. A successful deletion or a Telegram response that the message is
-already missing clears the task. Old posts may require manual removal.
+After a refused deletion, restore bot permissions in the group. The bot
+warns once, retries after five minutes and then daily. The owner can use
+/retrycleanup to make deferred deletions eligible now. Only successful
+deletions or a Telegram response that the post is missing clear the task.
+Old posts may require manual removal.

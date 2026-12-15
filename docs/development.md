@@ -26,3 +26,21 @@ Python receives Telegram updates and sends bounded JSON frames over a Unix socke
 The worker splits input into 3 MiB chunks. Each encrypted part contains a NETSOR1 header with record ID, sequence, total and SHA-256. Shachofen runs with --format v2 --ecc 0. Every part is decoded and compared byte for byte before publication. Failed jobs retry with increasing delays. The SDK binary format is separate from the CLI PGN carrier.
 
 A manual engine process requires NETSOR_OWNER_ID, NETSOR_RUNTIME_DIR and NETSOR_DATABASE_PATH. Add NETSOR_MASTER_KEY_FILE and an absolute NETSOR_SHACHOFEN_BIN for archive support. The bot reads .env and accepts NETSOR_BOT_TOKEN or NETSOR_BOT_TOKEN_FILE. Run both under the same dedicated UID. A standalone process has no VPS controls.
+
+## Media memory benchmark
+
+Build the release engine and pinned codec first. On an idle Linux host with
+systemd user scopes, cgroup v2 memory accounting and several GiB of scratch,
+run both budgets from the repository root. The test uses a private disposable
+database and a 45,000,000-byte random attachment. It checks the SHA-256 after
+restoration. Use the scope peak for total memory including codec processes
+and page cache. Per-process RSS peaks alone are not additive.
+
+```bash
+for limit in 512M 1G; do
+  systemd-run --user --wait --pipe --collect --working-directory="$PWD" \
+    -p MemoryAccounting=yes -p MemoryMax="$limit" -p MemorySwapMax=0 \
+    --setenv=NETSOR_ENGINE="$PWD/target/release/netsor-engine" \
+    "$PWD/.venv/bin/python" -m tests.bench_media
+done
+```
