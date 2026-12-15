@@ -10,6 +10,8 @@ Use the private chat with the bot for controls. NETSOR follows your Telegram lan
 | `/security` | Private | Optional six-digit PIN, permissions and owner activity log |
 | `/lock` | Private | Lock PIN-protected access immediately |
 | `/language` | Private | Switch English and Russian |
+| `/inbox` | Owner, private | Queue outcomes and deferred deletion count |
+| `/retrycleanup` | Owner, private | Retry deferred group deletions |
 | `/server` | Owner, private | Review versions, install a prepared update or restart NETSOR |
 | `/find ID` | Private | Open an accessible record |
 | `/date YYYY-MM-DD` | Private | Filter by archive date in UTC |

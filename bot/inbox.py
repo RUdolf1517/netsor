@@ -62,6 +62,13 @@ async def run(bot, owner, allowed, handle, has_media):
         control = update.callback_query or (
             msg and (msg.chat.id > 0 or (msg.text or "").startswith("/"))
         )
+        # Commit an idempotent withdrawal before claiming the one-shot UI action.
+        if (
+            update.message and msg.from_user and not msg.sender_chat
+            and (msg.text or "").partition(" ")[0].partition("@")[0] == "/stop"
+            and (msg.chat.id < 0 or msg.chat.id == msg.from_user.id)
+        ):
+            await rpc(msg.from_user.id, "consent", chat=msg.chat.id, on=False)
         if control and not (await rpc(owner, "inbox_claim", seq=seq))["claimed"]:
             return
         try:

@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import json
 import os
 import sqlite3
 import subprocess
@@ -53,6 +54,16 @@ class Archive(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(
                     (await rpc(1, "check", chat=-90, author=3, origin=""))["allowed"]
                 )
+                reader, writer = await asyncio.open_unix_connection(d + "/engine.sock")
+                frame = dict(user_id=1, op="save", size=1024, mid=90, revision=42, **src)
+                writer.write(json.dumps(frame).encode() + b"\n")
+                self.assertTrue(json.loads(await reader.readline())["ready"])
+                writer.write(b"truncated")
+                writer.write_eof()
+                self.assertEqual(json.loads(await reader.readline())["error"], "storage")
+                writer.close()
+                await writer.wait_closed()
+                self.assertFalse((await rpc(1, "list"))["rows"])
                 payload = base64.b64encode(
                     "секрет 🔐".encode() + os.urandom(80)
                 ).decode()
