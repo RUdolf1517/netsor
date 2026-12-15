@@ -61,16 +61,16 @@ async fn execute(pool: &SqlitePool, owner: u64, line: &str) -> Result<Value, sql
 
 async fn serve(mut stream: UnixStream, pool: SqlitePool, owner: u64) -> std::io::Result<()> {
     let mut line = String::new();
-    BufReader::new((&mut stream).take(66_000_000))
-        .read_line(&mut line)
-        .await?;
+    let mut reader = BufReader::new(&mut stream);
+    (&mut reader).take(66_000_000).read_line(&mut line).await?;
+    let mut output = None;
     if !line.ends_with('\n') {
         return Ok(());
     }
     let result = if let Ok(v) = serde_json::from_str::<Value>(&line)
         && v.get("op").is_some()
     {
-        archive::handle(&pool, owner as i64, v)
+        archive::handle(&pool, owner as i64, v, &mut reader, &mut output)
             .await
             .unwrap_or_else(|_| json!({"error":"storage"}))
     } else {
@@ -78,7 +78,20 @@ async fn serve(mut stream: UnixStream, pool: SqlitePool, owner: u64) -> std::io:
             .await
             .unwrap_or_else(|_| json!({"error":"storage"}))
     };
-    stream.write_all(format!("{result}\n").as_bytes()).await
+    stream.write_all(format!("{result}\n").as_bytes()).await?;
+    if let Some(mut file) = output {
+        use std::io::{Read, Seek};
+        file.rewind()?;
+        let mut buf = vec![0; 65536];
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            stream.write_all(&buf[..n]).await?;
+        }
+    }
+    Ok(())
 }
 
 #[tokio::main]

@@ -38,7 +38,13 @@ fn read_label(chat: i64, b: Option<Vec<u8>>) -> Option<String> {
     std::str::from_utf8(&bytes).ok().map(str::to_owned)
 }
 
-pub async fn handle(db: &SqlitePool, owner: i64, r: Value) -> Result<Value> {
+pub async fn handle(
+    db: &SqlitePool,
+    owner: i64,
+    r: Value,
+    reader: &mut tokio::io::BufReader<&mut tokio::net::UnixStream>,
+    output: &mut Option<std::fs::File>,
+) -> Result<Value> {
     let num = |key: &str| r[key].as_i64().ok_or(anyhow!("integer"));
     let text = |key: &str| r[key].as_str().ok_or(anyhow!("text"));
     let uid = num("user_id")?;
@@ -205,14 +211,17 @@ pub async fn handle(db: &SqlitePool, owner: i64, r: Value) -> Result<Value> {
                 .await?;
             let name = id.clone();
             let pool = db.clone();
-            let data = tokio::task::spawn_blocking(move || {
-                decode(&name, &key, count as usize, |n| {
+            let mut file = tokio::task::spawn_blocking(move || -> Result<std::fs::File> {
+                let mut file = tempfile::tempfile()?;
+                let load = |n: usize| {
                     let part = query_scalar("SELECT pgn FROM parts WHERE entry=? AND n=?")
                         .bind(&name)
                         .bind(n as i64)
                         .fetch_one(&pool);
                     Ok(tokio::runtime::Handle::current().block_on(part)?)
-                })
+                };
+                decode(&name, &key, count as usize, load, &mut file)?;
+                Ok(file)
             })
             .await??;
             // Decoding large archives can outlive a permission grant.
@@ -220,6 +229,15 @@ pub async fn handle(db: &SqlitePool, owner: i64, r: Value) -> Result<Value> {
             if !valid || !security::unlocked(db, uid).await? {
                 return Ok(denied);
             }
+            if r["stream"] == true {
+                let size = file.metadata()?.len();
+                *output = Some(file);
+                return Ok(json!({"size":size}));
+            }
+            use std::io::{Read, Seek};
+            file.rewind()?;
+            let mut data = vec![];
+            file.read_to_end(&mut data)?;
             return Ok(json!({"data":B64.encode(data)}));
         }
         _ if !root => return Ok(denied),
@@ -364,12 +382,27 @@ pub async fn handle(db: &SqlitePool, owner: i64, r: Value) -> Result<Value> {
             } else {
                 let id = hex::encode(random::<12>());
                 let key = Zeroizing::new(random::<32>());
-                let bytes = B64.decode(text("data")?)?;
-                ensure!(!bytes.is_empty() && bytes.len() <= 46 * 1024 * 1024);
+                let size = r["size"].as_u64().unwrap_or(0) as usize;
+                let pending = if size == 0 {
+                    let bytes = B64.decode(text("data")?)?;
+                    ensure!(!bytes.is_empty() && bytes.len() <= 46 * 1024 * 1024);
+                    seal(&key[..], &id, &bytes)?
+                } else {
+                    ensure!(size <= 46 * 1024 * 1024);
+                    vec![0]
+                };
                 let wrapped = seal(master()?, &id, &key[..])?;
-                let pending = seal(&key[..], &id, &bytes)?;
                 let mut tx = db.begin().await?;
                 let added=query("INSERT INTO entries(id,chat,mid,author,revision,origin,wrapped,pending,media) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(origin,chat,mid,revision) DO NOTHING").bind(&id).bind(chat).bind(mid).bind(author).bind(num("revision")?).bind(origin).bind(wrapped).bind(pending).bind(r["media"]==true).execute(&mut *tx).await?.rows_affected();
+                if added > 0 && size != 0 {
+                    use tokio::io::AsyncWriteExt;
+                    reader.get_mut().write_all(b"{\"ready\":true}\n").await?;
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(30),
+                        receive(&mut tx, &id, &key[..], reader, size),
+                    )
+                    .await??;
+                }
                 if added > 0 && r["edited"] == true {
                     let edits: bool = query_scalar("SELECT edits FROM settings")
                         .fetch_one(&mut *tx)
