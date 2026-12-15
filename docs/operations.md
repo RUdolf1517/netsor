@@ -49,3 +49,23 @@ For manual recovery stop the path unit first. Stop netsor-bot and netsor-engine 
 - **No Install button** — prepare a candidate on the VPS. Confirm the mode with `sudo netsorctl status`.
 - **Missing delivery** — inspect the destination for the record ID before retrying. Ambiguous Telegram responses may otherwise cause duplicates.
 - **Queue growing** — inspect free space, tmpfs, permissions and the engine log. Encoding runs in a single background worker.
+
+## Interrupted work and retries
+
+Polling keeps up to 100 updates in memory. Different chats can make progress
+while one attachment downloads. Changes to settings, permissions and Business
+connections wait for earlier work. Telegram is acknowledged only through the
+completed prefix. A crash can replay later updates, so check the current state
+before repeating a control action. A repeatedly failing first update can stall
+the window. Inspect the input log and engine health before restarting.
+
+Only one media capture runs at a time. The codec writes verified PGN parts
+individually. Until all parts are ready, the encrypted input remains queued
+and partial output is unavailable for delivery or restoration. Interrupted
+encodes start over. ZIP and JSON payloads still require memory proportional
+to the original attachment.
+
+If Telegram refuses deletion, restore bot permissions in the archive group.
+The bot warns once per affected post and retries after five minutes, then
+daily. A successful deletion or a Telegram response that the message is
+already missing clears the task. Old posts may require manual removal.

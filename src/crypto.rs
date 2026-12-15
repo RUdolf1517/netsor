@@ -118,25 +118,33 @@ fn convert(key: &[u8], data: &[u8], encode: bool) -> Result<Vec<u8>> {
 const PART: usize = 3 * 1024 * 1024;
 #[cfg(test)]
 const PART: usize = 128;
-fn encode(id: &str, key: &[u8], bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
+fn encode(
+    id: &str,
+    key: &[u8],
+    bytes: &[u8],
+    mut store: impl FnMut(usize, Vec<u8>) -> Result<()>,
+) -> Result<()> {
     let hash = hex::encode(Sha256::digest(bytes));
-    let mut parts = vec![];
     for (n, data) in bytes.chunks(PART).enumerate() {
         let mut input =
             format!("NETSOR1 {id} {n} {} {hash}\n", bytes.len().div_ceil(PART)).into_bytes();
         input.extend_from_slice(data);
         let pgn = convert(key, &input, true)?;
         ensure!(convert(key, &pgn, false)? == input);
-        parts.push(pgn);
+        store(n, pgn)?;
     }
-    Ok(parts)
+    Ok(())
 }
-pub fn decode(id: &str, key: &[u8], parts: Vec<Vec<u8>>) -> Result<Vec<u8>> {
+pub fn decode(
+    id: &str,
+    key: &[u8],
+    count: usize,
+    mut load: impl FnMut(usize) -> Result<Vec<u8>>,
+) -> Result<Vec<u8>> {
     let mut bytes = vec![];
     let mut hash = String::new();
-    let count = parts.len();
-    for (n, pgn) in parts.iter().enumerate() {
-        let plain = convert(key, pgn, false)?;
+    for n in 0..count {
+        let plain = convert(key, &load(n)?, false)?;
         let end = plain
             .iter()
             .position(|b| *b == 10)
@@ -159,26 +167,32 @@ async fn step(pool: &SqlitePool) -> Result<bool> {
     sqlx::query("DELETE FROM entries WHERE created<=unixepoch()-86400*(SELECT retention_days FROM settings)").execute(pool).await?;
     let Some((id,wrapped,pending))=sqlx::query_as::<_,(String,Vec<u8>,Vec<u8>)>("SELECT id,wrapped,pending FROM entries WHERE pending IS NOT NULL AND retry<=unixepoch() ORDER BY rowid LIMIT 1").fetch_optional(pool).await? else{return Ok(false)};
     sqlx::query("UPDATE entries SET retry=unixepoch()+min(3600,10*(1<<min(9,failures))),failures=failures+1 WHERE id=?").bind(&id).execute(pool).await?;
+    // Pending entries cannot be delivered or restored. Discard any interrupted attempt.
+    sqlx::query("DELETE FROM parts WHERE entry=?")
+        .bind(&id)
+        .execute(pool)
+        .await?;
     let name = id.clone();
-    let parts = tokio::task::spawn_blocking(move || {
+    let db = pool.clone();
+    tokio::task::spawn_blocking(move || {
         let key = open(master()?, &name, &wrapped)?;
-        encode(&name, &key, &open(&key, &name, &pending)?)
+        let bytes = open(&key, &name, &pending)?;
+        drop(pending);
+        encode(&name, &key, &bytes, |n, pgn| {
+            let insert = sqlx::query("INSERT INTO parts(entry,n,pgn) VALUES(?,?,?)")
+                .bind(&name)
+                .bind(n as i64)
+                .bind(pgn)
+                .execute(&db);
+            tokio::runtime::Handle::current().block_on(insert)?;
+            Ok(())
+        })
     })
     .await??;
-    let mut tx = pool.begin().await?;
     sqlx::query("UPDATE entries SET pending=NULL,failures=0 WHERE id=?")
         .bind(&id)
-        .execute(&mut *tx)
+        .execute(pool)
         .await?;
-    for (n, pgn) in parts.into_iter().enumerate() {
-        sqlx::query("INSERT INTO parts(entry,n,pgn) VALUES(?,?,?)")
-            .bind(&id)
-            .bind(n as i64)
-            .bind(pgn)
-            .execute(&mut *tx)
-            .await?;
-    }
-    tx.commit().await?;
     Ok(true)
 }
 pub async fn worker(pool: SqlitePool) {
@@ -210,11 +224,20 @@ mod tests {
     fn pgn_parts() {
         let key = random::<32>();
         let input = random::<300>();
-        let mut parts = encode("test", &key, &input).unwrap();
+        let mut parts = vec![];
+        encode("test", &key, &input, |n, part| {
+            assert_eq!(n, parts.len());
+            parts.push(part);
+            Ok(())
+        })
+        .unwrap();
         assert_eq!(parts.len(), 3);
-        assert_eq!(decode("test", &key, parts.clone()).unwrap(), input);
-        assert!(decode("test", &random::<32>(), parts.clone()).is_err());
+        let read = |key: &[u8], parts: &[Vec<u8>]| {
+            decode("test", key, parts.len(), |n| Ok(parts[n].clone()))
+        };
+        assert_eq!(read(&key, &parts).unwrap(), input);
+        assert!(read(&random::<32>(), &parts).is_err());
         parts.swap(0, 1);
-        assert!(decode("test", &key, parts).is_err());
+        assert!(read(&key, &parts).is_err());
     }
 }

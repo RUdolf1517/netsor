@@ -17,7 +17,8 @@ from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboar
 from .i18n import select, tr
 from .ipc import rpc
 from .menu import command, date, group, menu
-from .records import board, capture
+from .records import attachment, board, capture
+from .scheduler import consume
 
 UPDATES = [
     "business_connection",
@@ -96,106 +97,126 @@ async def process(bot, owner, u):
             await capture(bot, owner, m, bool(u.edited_message), u.update_id)
 
 
-async def poll(bot, owner):
-    offset = None
-    while True:
-        try:
-            updates = await bot.get_updates(
-                offset=offset, timeout=25, allowed_updates=UPDATES, request_timeout=40
+async def handle_update(bot, owner, u):
+    archive = bool(
+        u.business_message
+        or u.edited_business_message
+        or u.deleted_business_messages
+        or u.business_connection
+        or (
+            (u.message or u.edited_message)
+            and (u.message or u.edited_message).chat.id < 0
+        )
+    )
+    try:
+        actor = (
+            u.callback_query.from_user
+            if u.callback_query
+            else (u.message.from_user if u.message else None)
+        )
+        if actor and (
+            u.callback_query
+            or u.message.chat.type == "private"
+            or (u.message.text or "").startswith("/")
+        ):
+            await select(actor.id, actor.language_code)
+        else:
+            await select(owner)
+        await process(bot, owner, u)
+    except TelegramRetryAfter:
+        raise
+    except (
+        TelegramForbiddenError,
+        TelegramBadRequest,
+        ValueError,
+        PermissionError,
+    ):
+        if archive:
+            await notify(
+                bot,
+                owner,
+                tr(
+                    "Событие недоступно или файл превышает лимит.",
+                    "Event unavailable or file too large.",
+                ),
             )
-            for u in updates:
-                archive = bool(
-                    u.business_message
-                    or u.edited_business_message
-                    or u.deleted_business_messages
-                    or u.business_connection
-                    or (
-                        (u.message or u.edited_message)
-                        and (u.message or u.edited_message).chat.id < 0
-                    )
-                )
-                try:
-                    actor = (
-                        u.callback_query.from_user
-                        if u.callback_query
-                        else (u.message.from_user if u.message else None)
-                    )
-                    if actor and (
-                        u.callback_query
-                        or u.message.chat.type == "private"
-                        or (u.message.text or "").startswith("/")
-                    ):
-                        await select(actor.id, actor.language_code)
-                    else:
-                        await select(owner)
-                    await process(bot, owner, u)
-                except TelegramRetryAfter:
-                    raise
-                except (
-                    TelegramForbiddenError,
-                    TelegramBadRequest,
-                    ValueError,
-                    PermissionError,
-                ):
-                    if archive:
-                        await notify(
-                            bot,
-                            owner,
-                            tr(
-                                "Событие недоступно или файл превышает лимит.",
-                                "Event unavailable or file too large.",
-                            ),
-                        )
-                    else:
-                        uid = (
-                            u.callback_query.from_user.id
-                            if u.callback_query
-                            else u.message.chat.id
-                        )
-                        await notify(
-                            bot,
-                            uid,
-                            tr(
-                                "Действие недоступно. Проверьте права и параметры.",
-                                "Action unavailable. Check your permissions and parameters.",
-                            ),
-                        )
-                except Exception:
-                    if archive:
-                        raise
+        else:
+            uid = (
+                u.callback_query.from_user.id
+                if u.callback_query
+                else u.message.chat.id
+            )
+            await notify(
+                bot,
+                uid,
+                tr(
+                    "Действие недоступно. Проверьте права и параметры.",
+                    "Action unavailable. Check your permissions and parameters.",
+                ),
+            )
+    except Exception:
+        if archive:
+            raise
+        await notify(
+            bot,
+            u.callback_query.from_user.id if u.callback_query else owner,
+            tr(
+                "Ошибка обработки. Повторите позже.",
+                "Processing failed. Try again later.",
+            ),
+        )
+
+
+def has_media(update):
+    msg = (
+        update.business_message
+        or update.edited_business_message
+        or update.message
+        or update.edited_message
+    )
+    return bool(msg and attachment(msg))
+
+
+async def poll(bot, owner):
+    await consume(
+        lambda offset, timeout: bot.get_updates(
+            offset=offset, timeout=timeout, allowed_updates=UPDATES, request_timeout=40
+        ),
+        lambda update: handle_update(bot, owner, update),
+        TelegramRetryAfter,
+        has_media,
+    )
+
+
+async def cleanup(bot, owner):
+    for dest, mid in (await rpc(owner, "cleanup"))["rows"]:
+        try:
+            await bot.delete_message(dest, mid)
+        except (TelegramBadRequest, TelegramForbiddenError) as error:
+            missing = (
+                isinstance(error, TelegramBadRequest)
+                and "message to delete not found" in error.message.lower()
+            )
+            if not missing:
+                deferred = await rpc(owner, "defer_cleanup", chat=dest, mid=mid)
+                if deferred["first"]:
                     await notify(
                         bot,
-                        u.callback_query.from_user.id if u.callback_query else owner,
+                        owner,
                         tr(
-                            "Ошибка обработки. Повторите позже.",
-                            "Processing failed. Try again later.",
+                            "Удаление отложено. Проверьте права бота в архивной группе.",
+                            "Deletion deferred. Check bot permissions in the archive group.",
                         ),
                     )
-                offset = u.update_id + 1
-        except TelegramRetryAfter as e:
-            await asyncio.sleep(e.retry_after + 1)
-        except Exception:
-            logging.warning("Input unavailable; retry in 5s")
-            await asyncio.sleep(5)
+                continue
+        await rpc(owner, "cleaned", chat=dest, mid=mid)
 
 
 async def deliver(bot, owner, name):
     while True:
         try:
             await select(owner)
-            for dest, mid in (await rpc(owner, "cleanup"))["rows"]:
-                try:
-                    await bot.delete_message(dest, mid)
-                except (TelegramBadRequest, TelegramForbiddenError):
-                    await notify(
-                        bot,
-                        owner,
-                        tr(
-                            "Telegram не позволил удалить публикацию. Проверьте архивную группу.",
-                            "Telegram could not delete a post. Check the archive group.",
-                        ),
-                    )
-                await rpc(owner, "cleaned", chat=dest, mid=mid)
+            await cleanup(bot, owner)
             job = await rpc(owner, "next")
             if "id" not in job:
                 await asyncio.sleep(3)
