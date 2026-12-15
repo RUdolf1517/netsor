@@ -3,7 +3,6 @@ use anyhow::{Result, anyhow, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use serde_json::{Value, json};
 use sqlx::{SqlitePool, query, query_as, query_scalar};
-use zeroize::Zeroizing;
 
 type ArchiveRow = (
     String,
@@ -54,11 +53,7 @@ pub async fn handle(
     if root && (op.starts_with("inbox_") || op == "cleanup_retry") {
         return crate::inbox::handle(db, owner, op, &r).await;
     }
-    let admin = root
-        || query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM admins WHERE uid=?)")
-            .bind(uid)
-            .fetch_one(db)
-            .await?;
+    let admin = crate::permissions::admin(db, uid, root).await?;
     let denied = json!({"error":"denied"});
     let ok = json!({"ok":true});
     if uid <= 0 {
@@ -70,26 +65,7 @@ pub async fn handle(
     ) {
         return security::pin(db, uid, owner, op, &r).await;
     }
-    if matches!(
-        op,
-        "list"
-            | "erase"
-            | "restore"
-            | "grant"
-            | "audit"
-            | "rights"
-            | "overview"
-            | "destination"
-            | "source"
-            | "sources"
-            | "label"
-            | "candidates"
-            | "uncertain"
-            | "interactive"
-            | "enable"
-            | "history"
-    ) && !security::access(db, uid).await?
-    {
+    if !crate::permissions::allowed(db, uid, op).await? {
         return Ok(denied);
     }
     if matches!(op, "grant" | "source" | "consent" | "destination" | "retry") {
@@ -363,163 +339,9 @@ pub async fn handle(
             }
             q.execute(db).await?;
         }
-        "check" | "save" | "deleted" => {
-            let origin = text("origin")?;
-            let author = num("author").unwrap_or(0);
-            let allowed:bool=query_scalar("SELECT EXISTS(SELECT 1 FROM sources s,config c WHERE s.chat=? AND active AND timed=0 AND s.chat IS NOT destination AND ((s.chat>0 AND NOT EXISTS(SELECT 1 FROM withdrawals WHERE chat=s.chat) AND c.attested_at IS NOT NULL AND c.connection=? AND ? IN(s.chat,c.owner)) OR (s.chat<0 AND ?='' AND EXISTS(SELECT 1 FROM authors WHERE chat=s.chat AND uid=?))))").bind(chat).bind(origin).bind(if op=="deleted"{chat}else{author}).bind(origin).bind(author).fetch_one(db).await?;
-            if !allowed || op == "check" {
-                return Ok(json!({"allowed":allowed}));
-            }
-            let mid = num("mid")?;
-            if op == "deleted" {
-                query(
-                    "UPDATE entries SET deleted_at=unixepoch(),event=coalesce(event,'deleted')
-                    WHERE rowid=(SELECT max(rowid) FROM entries WHERE chat=? AND mid=? AND origin=?)
-                    AND deleted_at IS NULL AND (SELECT deletions FROM settings)",
-                )
-                .bind(chat)
-                .bind(mid)
-                .bind(origin)
-                .execute(db)
-                .await?;
-            } else {
-                let id = hex::encode(random::<12>());
-                let key = Zeroizing::new(random::<32>());
-                let size = r["size"].as_u64().unwrap_or(0) as usize;
-                let pending = if size == 0 {
-                    let bytes = B64.decode(text("data")?)?;
-                    ensure!(!bytes.is_empty() && bytes.len() <= 46 * 1024 * 1024);
-                    seal(&key[..], &id, &bytes)?
-                } else {
-                    ensure!(size <= 46 * 1024 * 1024);
-                    vec![0]
-                };
-                let wrapped = seal(master()?, &id, &key[..])?;
-                let mut tx = db.begin().await?;
-                let added=query("INSERT INTO entries(id,chat,mid,author,revision,origin,wrapped,pending,media) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(origin,chat,mid,revision) DO NOTHING").bind(&id).bind(chat).bind(mid).bind(author).bind(num("revision")?).bind(origin).bind(wrapped).bind(pending).bind(r["media"]==true).execute(&mut *tx).await?.rows_affected();
-                if added > 0 && size != 0 {
-                    use tokio::io::AsyncWriteExt;
-                    reader.get_mut().write_all(b"{\"ready\":true}\n").await?;
-                    tokio::time::timeout(
-                        std::time::Duration::from_secs(30),
-                        receive(&mut tx, &id, &key[..], reader, size),
-                    )
-                    .await??;
-                }
-                if added > 0 && r["edited"] == true {
-                    let edits: bool = query_scalar("SELECT edits FROM settings")
-                        .fetch_one(&mut *tx)
-                        .await?;
-                    let sql = if edits {
-                        "UPDATE entries SET event='edited' WHERE chat=? AND mid=? AND origin=? AND event IS NULL"
-                    } else {
-                        "DELETE FROM entries WHERE chat=? AND mid=? AND origin=? AND id<>? AND event IS NULL"
-                    };
-                    let mut q = query(sql).bind(chat).bind(mid).bind(origin);
-                    if !edits {
-                        q = q.bind(&id);
-                    }
-                    q.execute(&mut *tx).await?;
-                }
-                let id = if added == 0 {
-                    query_scalar::<_, String>(
-                        "SELECT id FROM entries WHERE origin=? AND chat=? AND mid=? AND revision=?",
-                    )
-                    .bind(origin)
-                    .bind(chat)
-                    .bind(mid)
-                    .bind(num("revision")?)
-                    .fetch_one(&mut *tx)
-                    .await?
-                } else {
-                    id
-                };
-                tx.commit().await?;
-                return Ok(json!({"id":id,"added":added}));
-            }
-        }
-        "next" => {
-            let row:Option<(String,i64,i64,Vec<u8>,i64,bool)>=query_as("SELECT entry,n,destination,pgn,created,graphics FROM parts p JOIN entries e ON p.entry=e.id CROSS JOIN config CROSS JOIN settings WHERE state=0 AND e.pending IS NULL AND created>unixepoch()-86400*retention_days AND event IS NOT NULL AND destination IS NOT NULL ORDER BY p.rowid LIMIT 1").fetch_optional(db).await?;
-            if let Some((id, n, dest, bytes, created, graphics)) = row {
-                let res =
-                    query("UPDATE parts SET state=1,dest=? WHERE entry=? AND n=? AND state=0")
-                        .bind(dest)
-                        .bind(&id)
-                        .bind(n)
-                        .execute(db)
-                        .await?;
-                if res.rows_affected() == 1 {
-                    return Ok(
-                        json!({"id":id,"n":n,"chat":dest,"data":B64.encode(bytes),"created":created,"graphics":graphics}),
-                    );
-                }
-            }
-        }
-        "graphic" => {
-            query("INSERT INTO graphics VALUES(?,?,?)")
-                .bind(text("id")?)
-                .bind(chat)
-                .bind(num("mid")?)
-                .execute(db)
-                .await?;
-        }
-        "ack" => {
-            query("UPDATE parts SET state=2,sent=? WHERE entry=? AND n=? AND state=1")
-                .bind(num("mid")?)
-                .bind(text("id")?)
-                .bind(num("n")?)
-                .execute(db)
-                .await?;
-        }
-        "retry" => {
-            query("UPDATE parts SET state=0 WHERE entry=? AND state=1")
-                .bind(text("id")?)
-                .execute(db)
-                .await?;
-        }
-        "uncertain" => {
-            let ids: Vec<String> =
-                query_scalar("SELECT DISTINCT entry FROM parts WHERE state=1 LIMIT 10")
-                    .fetch_all(db)
-                    .await?;
-            return Ok(json!({"ids":ids}));
-        }
-        "cleanup" => {
-            let rows: Vec<(i64, i64)> = query_as(
-                "SELECT dest,sent FROM cleanup LEFT JOIN cleanup_retry USING(dest,sent)
-                 WHERE due IS NULL OR due<=unixepoch() ORDER BY coalesce(due,0),dest,sent LIMIT 10",
-            )
-            .fetch_all(db)
-            .await?;
-            return Ok(json!({"rows":rows}));
-        }
-        "defer_cleanup" => {
-            let first: bool = query_scalar(
-                "SELECT NOT EXISTS(SELECT 1 FROM cleanup_retry WHERE dest=? AND sent=?)",
-            )
-            .bind(chat)
-            .bind(num("mid")?)
-            .fetch_one(db)
-            .await?;
-            query(
-                "INSERT OR REPLACE INTO cleanup_retry(dest,sent,due)
-                 SELECT dest,sent,unixepoch()+? FROM cleanup WHERE dest=? AND sent=?",
-            )
-            .bind(if first { 300 } else { 86400 })
-            .bind(chat)
-            .bind(num("mid")?)
-            .execute(db)
-            .await?;
-            return Ok(json!({"first":first}));
-        }
-        "cleaned" => {
-            query("DELETE FROM cleanup WHERE dest=? AND sent=?")
-                .bind(chat)
-                .bind(num("mid")?)
-                .execute(db)
-                .await?;
-        }
-        _ => return Ok(json!({"error":"invalid"})),
+        "metrics" => return crate::health::report(db).await,
+        "check" | "save" | "deleted" => return crate::storage::handle(db, op, &r, reader).await,
+        _ => return crate::jobs::handle(db, op, &r).await,
     }
     Ok(ok)
 }

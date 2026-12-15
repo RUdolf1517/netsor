@@ -11,6 +11,9 @@ pub async fn handle(db: &SqlitePool, owner: i64, op: &str, r: &Value) -> Result<
             let uid = r["update_id"].as_i64().ok_or(anyhow::anyhow!("update"))?;
             let data = r["payload"].as_str().ok_or(anyhow::anyhow!("payload"))?;
             ensure!(data.len() <= 4 * 1024 * 1024);
+            if !crate::health::available(data.len() as u64 * 2 + 65536, 0)? {
+                return Ok(json!({"error":"capacity"}));
+            }
             let payload = seal(master()?, &format!("update:{uid}"), data.as_bytes())?;
             query("INSERT INTO inbox(uid,payload) VALUES(?,?) ON CONFLICT(uid) DO NOTHING")
                 .bind(uid)

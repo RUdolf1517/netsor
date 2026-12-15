@@ -238,9 +238,9 @@ async fn step(pool: &SqlitePool) -> Result<bool> {
         drop(pending);
         let load = |n: usize| {
             if let Some(bytes) = &legacy {
-                return Ok(Zeroizing::new(
-                    bytes[n * PART..bytes.len().min((n + 1) * PART)].to_vec(),
-                ));
+                let chunk = &bytes[n * PART..bytes.len().min((n + 1) * PART)];
+                ensure!(crate::health::available(0, chunk.len() as u64 * 18 + 65536)?);
+                return Ok(Zeroizing::new(chunk.to_vec()));
             }
             let row = sqlx::query_scalar::<_, Vec<u8>>(
                 "SELECT payload FROM chunks WHERE entry=? AND n=?",
@@ -248,9 +248,12 @@ async fn step(pool: &SqlitePool) -> Result<bool> {
             .bind(&name)
             .bind(n as i64)
             .fetch_one(&db);
-            open(&key, &format!("chunk:{name}:{n}"), &runtime.block_on(row)?)
+            let chunk = runtime.block_on(row)?;
+            ensure!(crate::health::available(0, chunk.len() as u64 * 18 + 65536)?);
+            open(&key, &format!("chunk:{name}:{n}"), &chunk)
         };
         encode(&name, &key, count, &hash, load, |n, pgn| {
+            ensure!(crate::health::available(pgn.len() as u64 * 2 + 65536, 0)?);
             let insert = sqlx::query("INSERT INTO parts(entry,n,pgn) VALUES(?,?,?)")
                 .bind(&name)
                 .bind(n as i64)

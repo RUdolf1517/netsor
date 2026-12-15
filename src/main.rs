@@ -1,8 +1,13 @@
 mod archive;
 mod crypto;
+mod health;
 mod inbox;
+mod jobs;
+mod permissions;
+mod protocol;
 mod recovery;
 mod security;
+mod storage;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{
@@ -69,16 +74,19 @@ async fn serve(mut stream: UnixStream, pool: SqlitePool, owner: u64) -> std::io:
     if !line.ends_with('\n') {
         return Ok(());
     }
-    let result = if let Ok(v) = serde_json::from_str::<Value>(&line)
-        && v.get("op").is_some()
-    {
-        archive::handle(&pool, owner as i64, v, &mut reader, &mut output)
+    let result = match protocol::parse(&line) {
+        Ok(Some(request)) => {
+            let op = request.op;
+            let response = archive::handle(&pool, owner as i64, request.body, &mut reader, &mut output)
+                .await
+                .unwrap_or_else(|_| json!({"error":"storage"}));
+            protocol::record(op, &response);
+            response
+        }
+        Ok(None) => execute(&pool, owner, &line)
             .await
-            .unwrap_or_else(|_| json!({"error":"storage"}))
-    } else {
-        execute(&pool, owner, &line)
-            .await
-            .unwrap_or_else(|_| json!({"error":"storage"}))
+            .unwrap_or_else(|_| json!({"error":"storage"})),
+        Err(code) => json!({"error":code,"supported":protocol::VERSION}),
     };
     stream.write_all(format!("{result}\n").as_bytes()).await?;
     if let Some(mut file) = output {
