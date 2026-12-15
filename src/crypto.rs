@@ -202,6 +202,9 @@ pub fn decode(
     Ok(())
 }
 async fn step(pool: &SqlitePool) -> Result<bool> {
+    sqlx::query("DELETE FROM inbox WHERE state<>'pending' AND created<=unixepoch()-172800")
+        .execute(pool)
+        .await?;
     sqlx::query("DELETE FROM audit_events WHERE created<=unixepoch()-86400*(SELECT retention_days FROM settings)").execute(pool).await?;
     sqlx::query("DELETE FROM entries WHERE created<=unixepoch()-86400*(SELECT retention_days FROM settings)").execute(pool).await?;
     let Some((id,wrapped,pending))=sqlx::query_as::<_,(String,Vec<u8>,Vec<u8>)>("SELECT id,wrapped,pending FROM entries WHERE pending IS NOT NULL AND retry<=unixepoch() ORDER BY rowid LIMIT 1").fetch_optional(pool).await? else{return Ok(false)};
@@ -216,12 +219,15 @@ async fn step(pool: &SqlitePool) -> Result<bool> {
     tokio::task::spawn_blocking(move || {
         let key = open(master()?, &name, &wrapped)?;
         let runtime = tokio::runtime::Handle::current();
-        let streamed = sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM chunks WHERE entry=?)")
-            .bind(&name)
-            .fetch_one(&db);
+        let streamed =
+            sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM chunks WHERE entry=?)")
+                .bind(&name)
+                .fetch_one(&db);
         let (legacy, count, hash) = if runtime.block_on(streamed)? {
             let header = open(&key, &format!("stream:{name}"), &pending)?;
-            let (n, digest) = std::str::from_utf8(&header)?.split_once(' ').ok_or(anyhow!("manifest"))?;
+            let (n, digest) = std::str::from_utf8(&header)?
+                .split_once(' ')
+                .ok_or(anyhow!("manifest"))?;
             (None, n.parse()?, digest.to_owned())
         } else {
             let bytes = open(&key, &name, &pending)?;
@@ -232,12 +238,16 @@ async fn step(pool: &SqlitePool) -> Result<bool> {
         drop(pending);
         let load = |n: usize| {
             if let Some(bytes) = &legacy {
-                return Ok(Zeroizing::new(bytes[n * PART..bytes.len().min((n + 1) * PART)].to_vec()));
+                return Ok(Zeroizing::new(
+                    bytes[n * PART..bytes.len().min((n + 1) * PART)].to_vec(),
+                ));
             }
-            let row = sqlx::query_scalar::<_, Vec<u8>>("SELECT payload FROM chunks WHERE entry=? AND n=?")
-                .bind(&name)
-                .bind(n as i64)
-                .fetch_one(&db);
+            let row = sqlx::query_scalar::<_, Vec<u8>>(
+                "SELECT payload FROM chunks WHERE entry=? AND n=?",
+            )
+            .bind(&name)
+            .bind(n as i64)
+            .fetch_one(&db);
             open(&key, &format!("chunk:{name}:{n}"), &runtime.block_on(row)?)
         };
         encode(&name, &key, count, &hash, load, |n, pgn| {

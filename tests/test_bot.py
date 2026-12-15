@@ -110,3 +110,14 @@ class Telegram(unittest.IsolatedAsyncioTestCase):
                 [("cleanup", None), ("defer_cleanup", 2), ("cleaned", 3), ("cleaned", 4)],
             )
             bot.send_message.assert_awaited_once()
+
+    def test_limit_during_download(self):
+        from bot.records import LimitedWriter
+
+        out = io.BytesIO()
+        sink = LimitedWriter(out)
+        sink.size = 44_999_999
+        sink.write(b"x")
+        with self.assertRaises(ValueError):
+            sink.write(b"y")
+        self.assertEqual(out.getvalue(), b"x")

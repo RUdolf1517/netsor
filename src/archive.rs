@@ -51,6 +51,9 @@ pub async fn handle(
     let chat = num("chat").unwrap_or(0);
     let op = text("op")?;
     let root = uid == owner;
+    if root && (op.starts_with("inbox_") || op == "cleanup_retry") {
+        return crate::inbox::handle(db, owner, op, &r).await;
+    }
     let admin = root
         || query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM admins WHERE uid=?)")
             .bind(uid)

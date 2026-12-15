@@ -264,6 +264,15 @@ class Archive(unittest.IsolatedAsyncioTestCase):
                     await proc.wait()
 
             first = await boot()
+            item = dict(update_id=77, payload='{"text":"inbox canary"}')
+            await rpc(1, "inbox_put", **item)
+            await rpc(1, "inbox_put", **item)
+            with self.assertRaises(PermissionError):
+                await rpc(2, "inbox_read")
+            self.assertEqual(len((await rpc(1, "inbox_read"))["events"]), 1)
+            with sqlite3.connect(d + "/db") as con:
+                raw = con.execute("SELECT payload FROM inbox").fetchone()[0]
+                self.assertNotIn(b"inbox canary", raw)
             codec.unlink()
             await rpc(1, "connect", origin="test")
             await rpc(1, "destination", chat=-1)
@@ -298,6 +307,12 @@ class Archive(unittest.IsolatedAsyncioTestCase):
                 con.commit()
                 codec.symlink_to(BIN)
                 paused = await boot()
+                [(seq, payload)] = (await rpc(1, "inbox_read"))["events"]
+                self.assertEqual(payload, item["payload"])
+                self.assertTrue((await rpc(1, "inbox_claim", seq=seq))["claimed"])
+                self.assertFalse((await rpc(1, "inbox_claim", seq=seq))["claimed"])
+                await rpc(1, "inbox_done", seq=seq)
+                self.assertFalse((await rpc(1, "inbox_read"))["events"])
                 self.assertNotIn("data", await rpc(1, "next"))
                 await stop(paused)
                 codec.unlink()

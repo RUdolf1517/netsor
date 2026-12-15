@@ -1,5 +1,6 @@
 mod archive;
 mod crypto;
+mod inbox;
 mod security;
 use serde::Deserialize;
 use serde_json::{Value, json};
