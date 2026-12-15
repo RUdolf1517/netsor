@@ -86,3 +86,8 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 ```
+
+The failover suite also tests an interrupted upload, a delete concurrent
+with a save, an uncertain delivery across restart, loss of a grant or
+expiry during decode, and restoring a pre-migration SQLite snapshot before
+reapplying migrations. Network and low-space cases use fault injection.

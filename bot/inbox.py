@@ -1,6 +1,7 @@
 """Receive durably before acknowledging Telegram. Never replay claimed controls."""
 
 import asyncio
+import errno
 import logging
 
 from aiogram.exceptions import TelegramRetryAfter
@@ -77,6 +78,8 @@ async def run(bot, owner, allowed, handle, has_media):
             if control:
                 logging.warning("Control outcome uncertain; inspect /inbox")
                 return
+            if isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT):
+                raise
             if isinstance(error, TelegramRetryAfter | StoragePressure):
                 raise
             message = update.business_message or update.edited_business_message or msg

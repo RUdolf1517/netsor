@@ -141,3 +141,23 @@ class Telegram(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(replay.update_id, 50)
             self.assertEqual(replay.original.update_id, 9)
             self.assertEqual(replay.business_message.from_user.id, 2)
+
+    async def test_receipt_outage_retains_offset(self):
+        import asyncio
+
+        from bot.inbox import receive
+
+        update = Update(update_id=20, business_message=message(text="test"))
+        bot = AsyncMock()
+        bot.get_updates.side_effect = [
+            OSError("network"), [update], [update], asyncio.CancelledError(),
+        ]
+        with (
+            patch("bot.inbox.rpc", new_callable=AsyncMock) as call,
+            patch("bot.inbox.asyncio.sleep", new_callable=AsyncMock),
+        ):
+            call.side_effect = [OSError("storage"), {"ok": True}]
+            with self.assertRaises(asyncio.CancelledError):
+                await receive(bot, 1, [], asyncio.Event())
+            offsets = [c.kwargs["offset"] for c in bot.get_updates.await_args_list]
+            self.assertEqual(offsets, [None, None, None, 21])

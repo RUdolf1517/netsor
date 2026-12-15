@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import json
 import os
 import sqlite3
 import tempfile
@@ -139,3 +140,46 @@ cp in out
             self.assertEqual(saved["added"], expected)
         await self.ready()
         self.assertEqual((await rpc(1, "status"))["count"], 1)
+
+    async def test_delete_while_upload_is_open(self):
+        reader, writer = await asyncio.open_unix_connection(self.root / "engine.sock")
+        frame = dict(user_id=1, op="save", size=3, **self.src)
+        try:
+            writer.write(json.dumps(frame).encode() + b"\n")
+            self.assertTrue(json.loads(await reader.readline())["ready"])
+            deletion = asyncio.create_task(rpc(1, "deleted", origin="fake", chat=2, mid=1))
+            await asyncio.sleep(0.05)
+            writer.write(b"abc")
+            entry = json.loads(await reader.readline())["id"]
+            await deletion
+            rows = (await rpc(1, "list", event="deleted"))["rows"]
+            self.assertEqual([row[0] for row in rows], [entry])
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async def test_upgrade_snapshot_and_rollback(self):
+        from contextlib import closing
+
+        await rpc(1, "inbox_put", update_id=12, payload="kept")
+        await self.stop()
+        snapshot = self.root / "previous.db"
+        with closing(sqlite3.connect(self.db)) as db:
+            db.executescript("""
+                DROP TRIGGER record_throughput;
+                DROP TABLE throughput;
+                DROP INDEX entries_pending_age;
+                DELETE FROM _sqlx_migrations WHERE version=11;
+            """)
+            with closing(sqlite3.connect(snapshot)) as previous:
+                db.backup(previous)
+        await self.boot()
+        self.assertEqual((await rpc(1, "metrics"))["inbox"], 1)
+        await rpc(1, "inbox_put", update_id=13, payload="after upgrade")
+        await self.stop()
+        with closing(sqlite3.connect(snapshot)) as src, closing(sqlite3.connect(self.db)) as db:
+            src.backup(db)
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.assertEqual(db.execute("SELECT max(version) FROM _sqlx_migrations").fetchone()[0], 10)
+        await self.boot()
+        self.assertEqual((await rpc(1, "inbox_read"))["events"], [[1, "kept"]])

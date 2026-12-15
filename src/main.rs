@@ -80,7 +80,7 @@ async fn serve(mut stream: UnixStream, pool: SqlitePool, owner: u64) -> std::io:
             let response =
                 archive::handle(&pool, owner as i64, request.body, &mut reader, &mut output)
                     .await
-                    .unwrap_or_else(|_| json!({"error":"storage"}));
+                    .unwrap_or_else(protocol::failure);
             protocol::record(op, &response);
             response
         }

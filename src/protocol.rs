@@ -132,12 +132,30 @@ pub fn errors() -> u64 {
     ERRORS.load(Ordering::Relaxed)
 }
 
+pub fn failure(error: anyhow::Error) -> Value {
+    let full = match error.downcast_ref::<sqlx::Error>() {
+        Some(sqlx::Error::Database(db)) => db.code().as_deref() == Some("13"),
+        _ => false,
+    };
+    let no_space = error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|e| matches!(e.raw_os_error(), Some(28 | 122)));
+    if full || no_space {
+        serde_json::json!({"error":"capacity"})
+    } else {
+        serde_json::json!({"error":"storage"})
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn contract() {
+        let disk = std::io::Error::from_raw_os_error(28);
+        assert_eq!(failure(disk.into())["error"], "capacity");
+        assert_eq!(failure(anyhow::anyhow!("private"))["error"], "storage");
         assert!(parse(r#"{"user_id":1,"op":"status"}"#).is_ok());
         assert!(parse(r#"{"user_id":1,"op":"metrics","version":2}"#).is_ok());
         let next = r#"{"user_id":1,"op":"metrics","version":3}"#;
