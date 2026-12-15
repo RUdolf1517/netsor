@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from aiogram.types import InlineKeyboardButton as Button
 from aiogram.types import InlineKeyboardMarkup
 
-from . import guard, health, panels
+from . import commands, guard, health, panels
 from .i18n import select, tr
 from .ipc import rpc, settings
 from .maintenance import panel
@@ -197,6 +197,37 @@ async def menu(bot, owner, uid, action="home", message_id=None):
         )
     if pin.get("enabled"):
         await rpc(uid, "interactive")
+    if op == "help":
+        return await show(commands.help_text(), [
+            [(tr("📦 Архив", "📦 Archive"), "list:0:"),
+             (tr("Конфиденциальность", "Privacy"), "privacy")]
+        ])
+    if op == "my_id":
+        return await show(tr("Ваш Telegram ID", "Your Telegram ID") + f" · {uid}")
+    if op == "privacy":
+        return await show(
+            tr(
+                "Бот сохраняет версии сообщений и вложения на сервере владельца. "
+                "Расшифровка доступна владельцу и тем, кому он выдал доступ к чату. "
+                "Восстановленные файлы передаются через Telegram.\n\n"
+                "Чтобы удалить свою запись, откройте /archive и выберите её. "
+                "Команда /stop останавливает сбор в этом чате. Ранее сохранённые "
+                "записи остаются до удаления или истечения срока хранения. "
+                "В резервных копиях они могут храниться дольше.",
+                "The bot stores message versions and attachments on the owner's server. "
+                "The owner and readers they authorize for the chat can decrypt them. "
+                "Restored files pass through Telegram.\n\n"
+                "To erase your own record, select it in /archive. "
+                "Use /stop to stop collection in this chat. Earlier records remain "
+                "until erased or expired. Backups may retain them longer.",
+            ),
+            [[(tr("📦 Архив", "📦 Archive"), "list:0:")]],
+        )
+    if op == "history_help":
+        return await show(tr(
+            "Откройте запись в /archive и скопируйте её ID. Затем отправьте /history ID.",
+            "Open a record in /archive and copy its ID. Then send /history ID.",
+        ))
     if op in health.PAGES:
         if not root:
             raise PermissionError
@@ -231,6 +262,7 @@ async def menu(bot, owner, uid, action="home", message_id=None):
             rows = [[(tr("📦 Мои записи", "📦 My records"), "list:0:")]]
             if info.get("admin") or info.get("reader") or pin.get("enabled"):
                 rows.append([(tr("🔐 Безопасность", "🔐 Security"), "security")])
+            rows.append([(tr("Команды", "Commands"), "help")])
             rows.append(LANG)
             return await show(
                 tr(
@@ -518,6 +550,10 @@ async def menu(bot, owner, uid, action="home", message_id=None):
 
 def command(text):
     cmd, *args = (text or "").split() or [""]
+    if cmd in commands.SHORTCUTS:
+        return commands.SHORTCUTS[cmd]
+    if cmd == "/history":
+        return commands.history(args)
     if cmd == "/lock":
         return "lock"
     if cmd == "/security":
