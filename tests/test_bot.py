@@ -83,3 +83,30 @@ class Telegram(unittest.IsolatedAsyncioTestCase):
             m = message(text="test")
             await process(None, 1, Update(update_id=10, edited_business_message=m))
             capture.assert_awaited_once_with(None, 1, m, True, 10)
+
+    async def test_cleanup_retries_forbidden(self):
+        from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+        from aiogram.methods import DeleteMessage
+
+        from bot.main import cleanup
+
+        bot = AsyncMock()
+        method = DeleteMessage(chat_id=-1, message_id=2)
+        bot.delete_message.side_effect = [
+            TelegramForbiddenError(method=method, message="Forbidden"),
+            TelegramBadRequest(method=method, message="Message to delete not found"),
+            True,
+        ]
+        with patch("bot.main.rpc", new_callable=AsyncMock) as call:
+            call.side_effect = [
+                {"rows": [(-1, 2), (-1, 3), (-1, 4)]},
+                {"first": True},
+                {},
+                {},
+            ]
+            await cleanup(bot, 1)
+            self.assertEqual(
+                [(c.args[1], c.kwargs.get("mid")) for c in call.await_args_list],
+                [("cleanup", None), ("defer_cleanup", 2), ("cleaned", 3), ("cleaned", 4)],
+            )
+            bot.send_message.assert_awaited_once()

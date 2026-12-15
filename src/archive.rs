@@ -199,12 +199,22 @@ pub async fn handle(db: &SqlitePool, owner: i64, r: Value) -> Result<Value> {
                 return Ok(json!({"error":"limited"}));
             }
             let key = open(master()?, &id, &wrapped)?;
-            let parts = query_scalar("SELECT pgn FROM parts WHERE entry=? ORDER BY n")
+            let count: i64 = query_scalar("SELECT count(*) FROM parts WHERE entry=?")
                 .bind(&id)
-                .fetch_all(db)
+                .fetch_one(db)
                 .await?;
             let name = id.clone();
-            let data = tokio::task::spawn_blocking(move || decode(&name, &key, parts)).await??;
+            let pool = db.clone();
+            let data = tokio::task::spawn_blocking(move || {
+                decode(&name, &key, count as usize, |n| {
+                    let part = query_scalar("SELECT pgn FROM parts WHERE entry=? AND n=?")
+                        .bind(&name)
+                        .bind(n as i64)
+                        .fetch_one(&pool);
+                    Ok(tokio::runtime::Handle::current().block_on(part)?)
+                })
+            })
+            .await??;
             // Decoding large archives can outlive a permission grant.
             let valid:bool=query_scalar("SELECT EXISTS(SELECT 1 FROM entries WHERE id=? AND created>unixepoch()-86400*(SELECT retention_days FROM settings) AND (? OR EXISTS(SELECT 1 FROM grants g WHERE g.uid=? AND g.chat=entries.chat)))").bind(id).bind(root).bind(uid).fetch_one(db).await?;
             if !valid || !security::unlocked(db, uid).await? {
@@ -375,12 +385,25 @@ pub async fn handle(db: &SqlitePool, owner: i64, r: Value) -> Result<Value> {
                     }
                     q.execute(&mut *tx).await?;
                 }
+                let id = if added == 0 {
+                    query_scalar::<_, String>(
+                        "SELECT id FROM entries WHERE origin=? AND chat=? AND mid=? AND revision=?",
+                    )
+                    .bind(origin)
+                    .bind(chat)
+                    .bind(mid)
+                    .bind(num("revision")?)
+                    .fetch_one(&mut *tx)
+                    .await?
+                } else {
+                    id
+                };
                 tx.commit().await?;
                 return Ok(json!({"id":id,"added":added}));
             }
         }
         "next" => {
-            let row:Option<(String,i64,i64,Vec<u8>,i64,bool)>=query_as("SELECT entry,n,destination,pgn,created,graphics FROM parts p JOIN entries e ON p.entry=e.id CROSS JOIN config CROSS JOIN settings WHERE state=0 AND created>unixepoch()-86400*retention_days AND event IS NOT NULL AND destination IS NOT NULL ORDER BY p.rowid LIMIT 1").fetch_optional(db).await?;
+            let row:Option<(String,i64,i64,Vec<u8>,i64,bool)>=query_as("SELECT entry,n,destination,pgn,created,graphics FROM parts p JOIN entries e ON p.entry=e.id CROSS JOIN config CROSS JOIN settings WHERE state=0 AND e.pending IS NULL AND created>unixepoch()-86400*retention_days AND event IS NOT NULL AND destination IS NOT NULL ORDER BY p.rowid LIMIT 1").fetch_optional(db).await?;
             if let Some((id, n, dest, bytes, created, graphics)) = row {
                 let res =
                     query("UPDATE parts SET state=1,dest=? WHERE entry=? AND n=? AND state=0")
@@ -426,10 +449,32 @@ pub async fn handle(db: &SqlitePool, owner: i64, r: Value) -> Result<Value> {
             return Ok(json!({"ids":ids}));
         }
         "cleanup" => {
-            let rows: Vec<(i64, i64)> = query_as("SELECT dest,sent FROM cleanup LIMIT 10")
-                .fetch_all(db)
-                .await?;
+            let rows: Vec<(i64, i64)> = query_as(
+                "SELECT dest,sent FROM cleanup LEFT JOIN cleanup_retry USING(dest,sent)
+                 WHERE due IS NULL OR due<=unixepoch() ORDER BY coalesce(due,0),dest,sent LIMIT 10",
+            )
+            .fetch_all(db)
+            .await?;
             return Ok(json!({"rows":rows}));
+        }
+        "defer_cleanup" => {
+            let first: bool = query_scalar(
+                "SELECT NOT EXISTS(SELECT 1 FROM cleanup_retry WHERE dest=? AND sent=?)",
+            )
+            .bind(chat)
+            .bind(num("mid")?)
+            .fetch_one(db)
+            .await?;
+            query(
+                "INSERT OR REPLACE INTO cleanup_retry(dest,sent,due)
+                 SELECT dest,sent,unixepoch()+? FROM cleanup WHERE dest=? AND sent=?",
+            )
+            .bind(if first { 300 } else { 86400 })
+            .bind(chat)
+            .bind(num("mid")?)
+            .execute(db)
+            .await?;
+            return Ok(json!({"first":first}));
         }
         "cleaned" => {
             query("DELETE FROM cleanup WHERE dest=? AND sent=?")

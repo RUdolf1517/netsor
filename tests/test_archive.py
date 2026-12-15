@@ -58,7 +58,8 @@ class Archive(unittest.IsolatedAsyncioTestCase):
                 ).decode()
                 data = dict(**src, mid=3, revision=123, data=payload)
                 entry = (await rpc(1, "save", **data))["id"]
-                self.assertEqual((await rpc(1, "save", **data))["added"], 0)
+                duplicate = await rpc(1, "save", **data)
+                self.assertEqual(duplicate, {"id": entry, "added": 0})
                 await rpc(1, "deleted", origin="abc", chat=2, mid=3)
                 for _ in range(120):
                     job = await rpc(1, "next")
@@ -84,6 +85,16 @@ class Archive(unittest.IsolatedAsyncioTestCase):
                     sorted((await rpc(1, "cleanup"))["rows"]),
                     [[-123, 100], [-123, 101]],
                 )
+                item = dict(chat=-123, mid=100)
+                self.assertTrue((await rpc(1, "defer_cleanup", **item))["first"])
+                self.assertEqual((await rpc(1, "cleanup"))["rows"], [[-123, 101]])
+                with sqlite3.connect(d + "/db") as con:
+                    con.execute("UPDATE cleanup_retry SET due=0")
+                self.assertIn([-123, 100], (await rpc(1, "cleanup"))["rows"])
+                self.assertFalse((await rpc(1, "defer_cleanup", **item))["first"])
+                await rpc(1, "cleaned", **item)
+                with sqlite3.connect(d + "/db") as con:
+                    self.assertIsNone(con.execute("SELECT * FROM cleanup_retry").fetchone())
                 from unittest.mock import AsyncMock
 
                 from aiogram.types import Update
@@ -282,6 +293,14 @@ class Archive(unittest.IsolatedAsyncioTestCase):
                 for file in Path(d).glob("db*"):
                     self.assertNotIn(secret, file.read_bytes())
                 await stop(first)
+                con.execute("UPDATE entries SET retry=unixepoch()+600")
+                con.execute("INSERT INTO parts(entry,n,pgn) SELECT id,0,x'01' FROM entries")
+                con.commit()
+                codec.symlink_to(BIN)
+                paused = await boot()
+                self.assertNotIn("data", await rpc(1, "next"))
+                await stop(paused)
+                codec.unlink()
                 con.execute("UPDATE entries SET retry=0")
             codec.symlink_to(BIN)
             await boot()
