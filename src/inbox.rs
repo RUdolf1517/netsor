@@ -49,12 +49,11 @@ pub async fn handle(db: &SqlitePool, owner: i64, op: &str, r: &Value) -> Result<
                 .await?;
         }
         "inbox_error" => {
-            let attempts: i64 = query_scalar(
-                "UPDATE inbox SET attempts=attempts+1 WHERE seq=? RETURNING attempts",
-            )
-            .bind(seq)
-            .fetch_one(db)
-            .await?;
+            let attempts: i64 =
+                query_scalar("UPDATE inbox SET attempts=attempts+1 WHERE seq=? RETURNING attempts")
+                    .bind(seq)
+                    .fetch_one(db)
+                    .await?;
             if r["barrier"] != true && (attempts >= 5 || r["permanent"] == true) {
                 query("UPDATE inbox SET state='failed',payload=NULL WHERE seq=?")
                     .bind(seq)

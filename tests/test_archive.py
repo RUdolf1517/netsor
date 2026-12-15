@@ -73,6 +73,36 @@ class Archive(unittest.IsolatedAsyncioTestCase):
                     await rpc(2, "restore", id=entry)
                 await rpc(1, "grant", chat=2, target=2, on=True)
                 self.assertEqual((await rpc(2, "restore", id=entry))["data"], payload)
+                from bot import recovery
+
+                with patch.dict(os.environ, NETSOR_ENGINE="target/debug/netsor-engine"):
+                    root = Path(d) / "backups"
+                    snapshot = recovery.backup(Path(d) / "db", root, 1)
+                    copy = recovery.backup(Path(d) / "db", root, 1)
+                    self.assertFalse(snapshot.exists())
+                    self.assertIn(entry, recovery.verify(copy)["records"])
+                    export = Path(d) / "recovered"
+                    recovery.restore(copy, entry, export)
+                    self.assertEqual(export.read_bytes(), base64.b64decode(payload))
+                    (copy / "archive.db").unlink()
+                    parts = Path(d) / "parts"
+                    parts.mkdir()
+                    out = Path(d) / "external"
+                    with self.assertRaisesRegex(ValueError, "missing part"):
+                        recovery.restore(copy, entry, out, parts)
+                    part = parts / f"{entry}-1.pgn"
+                    part.write_bytes(b"corrupt")
+                    with self.assertRaisesRegex(ValueError, "corrupt"):
+                        recovery.restore(copy, entry, out, parts)
+                    self.assertFalse(out.exists())
+                    part.write_bytes(base64.b64decode(job["data"]))
+                    recovery.restore(copy, entry, out, parts)
+                    self.assertEqual(out.read_bytes(), export.read_bytes())
+                    wrong = Path(d) / "wrong"
+                    wrong.write_bytes(os.urandom(32))
+                    with patch.dict(os.environ, NETSOR_MASTER_KEY_FILE=str(wrong)):
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            recovery.manifest(copy)
                 await rpc(1, "ack", id=entry, n=0, mid=100)
                 await rpc(1, "graphic", id=entry, chat=-123, mid=101)
                 with sqlite3.connect(d + "/db") as con:

@@ -1,6 +1,7 @@
 mod archive;
 mod crypto;
 mod inbox;
+mod recovery;
 mod security;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -100,6 +101,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let owner = env::var("NETSOR_OWNER_ID")?.parse::<u64>()?;
     if owner == 0 {
         return Err("invalid owner".into());
+    }
+    if env::args().nth(1).as_deref() == Some("recovery") {
+        recovery::run(owner)?;
+        return Ok(());
     }
     let dir = PathBuf::from(env::var("NETSOR_RUNTIME_DIR")?);
     let meta = fs::symlink_metadata(&dir)?;
