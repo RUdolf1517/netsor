@@ -49,7 +49,9 @@ class Management(unittest.IsolatedAsyncioTestCase):
     async def test_languages(self):
         self.assertEqual(command("/language"), "lang")
         bot = AsyncMock()
-        status = dict(connected=True, count=0, pending=0, failed=0, uncertain=0)
+        status = dict(
+            enabled=True, connected=True, count=0, pending=0, failed=0, uncertain=0
+        )
         with (
             patch("bot.menu.rpc", new_callable=AsyncMock, return_value=status),
             patch("bot.i18n.rpc", new_callable=AsyncMock) as rpc,
@@ -63,3 +65,36 @@ class Management(unittest.IsolatedAsyncioTestCase):
             rpc.return_value = {"lang": "ru"}
             await select(1, "en")
             self.assertEqual(language.get(), "ru")
+
+    async def test_confirmation_is_private_and_single_use(self):
+        from bot.guard import confirmation, consume
+
+        payload = confirmation(1, "erase:record")
+        token = payload.split(":")[1]
+        with self.assertRaises(PermissionError):
+            consume(2, token)
+        self.assertEqual(consume(1, token), "erase:record")
+        with self.assertRaises(PermissionError):
+            consume(1, token)
+        with patch(
+            "bot.menu.rpc", new_callable=AsyncMock, return_value={"locked": False}
+        ) as rpc:
+            with self.assertRaises(PermissionError):
+                await menu(AsyncMock(), 1, 1, "erase:record")
+            self.assertFalse(any(c.args[1] == "erase" for c in rpc.await_args_list))
+
+    async def test_keypad_and_calendar(self):
+        from bot.guard import keypad
+        from bot.panels import calendar
+
+        self.assertIn(("29", "list:0:date=2028-02-29"), calendar("2028-02")[6])
+        with patch(
+            "bot.guard.rpc", new_callable=AsyncMock, return_value={"ok": True}
+        ) as rpc:
+            await keypad(1, "pin", ["set"], self.show)
+            for digit in "908271" * 2:
+                prompt, grid, _ = self.show.await_args.args
+                self.assertNotIn("908271", prompt)
+                data = next(key for row in grid for label, key in row if label == digit)
+                await keypad(1, "key", [data.split(":")[1]], self.show)
+            rpc.assert_awaited_once_with(1, "pin_set", code="908271")

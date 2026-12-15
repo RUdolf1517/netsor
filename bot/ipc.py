@@ -19,6 +19,8 @@ async def request(**fields) -> dict:
             writer.close()
             await writer.wait_closed()
     match result.get("error"):
+        case "limited":
+            raise BlockingIOError("restore request limit")
         case "denied":
             raise PermissionError("owner required")
         case "invalid":

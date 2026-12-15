@@ -38,10 +38,10 @@ class Archive(unittest.IsolatedAsyncioTestCase):
                     await asyncio.sleep(0.05)
                 await rpc(1, "connect", origin="abc")
                 await rpc(1, "destination", chat=-123)
-                await rpc(1, "source", chat=2, on=True)
+                await rpc(1, "enable")
+                await rpc(1, "discover", origin="abc", chat=2, label="Synthetic")
                 src = dict(origin="abc", chat=2, author=2)
-                self.assertFalse((await rpc(1, "check", **src))["allowed"])
-                await rpc(2, "consent", chat=2, on=True)
+                self.assertTrue((await rpc(1, "check", **src))["allowed"])
                 await rpc(1, "timer", chat=2, origin="abc", on=True)
                 self.assertFalse((await rpc(1, "check", **src))["allowed"])
                 await rpc(1, "timer", chat=2, origin="abc", on=False)
@@ -123,6 +123,93 @@ class Archive(unittest.IsolatedAsyncioTestCase):
                 bot.send_message.assert_awaited_once_with(
                     1, "Проверка", protect_content=True, disable_web_page_preview=True
                 )
+                from bot.menu import menu
+
+                await rpc(1, "deleted", origin="abc", chat=2, mid=19)
+                self.assertEqual(
+                    len((await rpc(1, "list", event="deleted"))["rows"]), 1
+                )
+                self.assertEqual(
+                    len((await rpc(1, "history", id=items[0][0]))["rows"]), 2
+                )
+                for action in [
+                    "home",
+                    "sources:0",
+                    "security",
+                    "audit:0",
+                    "rights:0",
+                    "candidates:0",
+                    "item:" + items[0][0],
+                    "list:0:",
+                    "history:0:" + items[0][0],
+                    "calendar:today",
+                ]:
+                    await menu(bot, 1, 1, action)
+                await rpc(1, "grant", chat=2, target=2, on=False)
+                await menu(bot, 1, 2, "item:" + items[0][0])
+                self.assertNotIn(
+                    "ask:restore:", str(bot.send_message.await_args.kwargs)
+                )
+                # A brand-new private chat is archived on its very first event.
+                msg["chat"]["id"] = 77
+                msg["from"]["id"] = 77
+                bot.reset_mock()
+                await process(
+                    bot,
+                    1,
+                    Update.model_validate({"update_id": 126, "business_message": msg}),
+                )
+                self.assertEqual(len((await rpc(1, "list", chat=77))["rows"]), 1)
+                bot.send_message.assert_not_awaited()
+                await rpc(77, "consent", chat=77, on=False)
+                await process(
+                    bot,
+                    1,
+                    Update.model_validate({"update_id": 127, "business_message": msg}),
+                )
+                self.assertEqual(len((await rpc(1, "list", chat=77))["rows"]), 1)
+                with self.assertRaises(PermissionError):
+                    await rpc(1, "source", chat=77, on=True)
+                await rpc(1, "pin_set", code="620457")
+                await rpc(1, "lock")
+                with self.assertRaises(PermissionError):
+                    await rpc(1, "list")
+                with self.assertRaises(PermissionError):
+                    await rpc(1, "restore", id=items[0][0])
+                with self.assertRaises(PermissionError):
+                    await rpc(1, "grant", target=2, chat=2, on=True)
+                with self.assertRaises(PermissionError):
+                    await rpc(2, "enable")
+                with self.assertRaises(PermissionError):
+                    await rpc(2, "audit")
+                self.assertTrue((await rpc(1, "check", **src))["allowed"])
+                self.assertTrue((await rpc(1, "pin_verify", code="620457"))["ok"])
+                with sqlite3.connect(d + "/db") as con:
+                    con.execute("UPDATE pins SET unlocked_until=0")
+                    self.assertNotIn(
+                        b"620457",
+                        con.execute("SELECT verifier FROM pins").fetchone()[0],
+                    )
+                    self.assertNotIn(
+                        b"Demo",
+                        con.execute(
+                            "SELECT label FROM sources WHERE chat=2"
+                        ).fetchone()[0],
+                    )
+                self.assertTrue((await rpc(1, "pin_state"))["locked"])
+                for _ in range(5):
+                    bad = await rpc(1, "pin_verify", code="012345")
+                self.assertGreater(bad["wait"], 0)
+                self.assertFalse((await rpc(1, "pin_verify", code="620457"))["ok"])
+                with sqlite3.connect(d + "/db") as con:
+                    con.execute("UPDATE pins SET blocked_until=0")
+                    con.executemany(
+                        "INSERT INTO audit_events(actor,action,created) VALUES(1,'restore',strftime('%s','now'))",
+                        [()] * 5,
+                    )
+                await rpc(1, "pin_remove", code="620457")
+                with self.assertRaises(BlockingIOError):
+                    await rpc(1, "restore", id=items[0][0])
                 await rpc(1, "connect", origin=None)
                 self.assertFalse((await rpc(1, "check", **src))["allowed"])
             finally:
@@ -169,8 +256,8 @@ class Archive(unittest.IsolatedAsyncioTestCase):
             codec.unlink()
             await rpc(1, "connect", origin="test")
             await rpc(1, "destination", chat=-1)
-            await rpc(1, "source", chat=2, on=True)
-            await rpc(2, "consent", chat=2, on=True)
+            await rpc(1, "enable")
+            await rpc(1, "discover", origin="test", chat=2, label="Synthetic")
             secret = b"synthetic test canary 58da439fc"
             result = await rpc(
                 1,

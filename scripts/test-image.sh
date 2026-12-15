@@ -28,8 +28,8 @@ async def smoke():
                     await asyncio.sleep(.1)
                 assert (await rpc(1,"status"))["crypto"]
                 await rpc(1,"connect",origin="synthetic")
-                await rpc(1,"source",chat=2,on=True)
-                await rpc(2,"consent",chat=2,on=True)
+                await rpc(1,"enable")
+                await rpc(1,"discover",origin="synthetic",chat=2,label="Synthetic")
                 data=base64.b64encode(b"NETSOR test").decode()
                 entry=await rpc(1,"save",chat=2,author=2,mid=1,revision=1,
                                 origin="synthetic",data=data)

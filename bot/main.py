@@ -69,7 +69,12 @@ async def process(bot, owner, u):
             await capture(bot, owner, m, bool(u.edited_business_message), u.update_id)
         return
     if q := u.callback_query:
-        if not q.message or q.message.chat.id != q.from_user.id or not q.data:
+        if (
+            not q.message
+            or q.message.chat.type != "private"
+            or q.message.chat.id != q.from_user.id
+            or not q.data
+        ):
             return
         try:
             await bot.answer_callback_query(q.id)

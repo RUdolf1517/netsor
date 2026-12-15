@@ -1,5 +1,6 @@
 mod archive;
 mod crypto;
+mod security;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{
@@ -34,6 +35,9 @@ async fn execute(pool: &SqlitePool, owner: u64, line: &str) -> Result<Value, sql
         return Ok(json!({"error":"denied"}));
     }
     if let Some((name, v)) = req.set {
+        if !security::access(pool, owner as i64).await? {
+            return Ok(json!({"error":"denied"}));
+        }
         let valid = match name.as_str() {
             "graphics" | "deletions" | "edits" | "media" => matches!(v, 0 | 1),
             "retention_days" => (1..=3650).contains(&v),
@@ -105,6 +109,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     sqlx::migrate!().run(&pool).await?;
+    sqlx::query("UPDATE pins SET unlocked_until=0")
+        .execute(&pool)
+        .await?;
     sqlx::query("INSERT INTO settings(id,retention_days,markdown_threshold) VALUES(1,?,?) ON CONFLICT(id) DO NOTHING")
  .bind(env::var("NETSOR_RETENTION_DAYS").unwrap_or("30".into()).parse::<i64>()?)
  .bind(env::var("NETSOR_MARKDOWN_THRESHOLD").unwrap_or("2000".into()).parse::<i64>()?).execute(&pool).await?;

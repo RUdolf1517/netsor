@@ -107,6 +107,14 @@ async def capture(bot, owner, m, edited, revision):
     args = dict(
         chat=m.chat.id, origin=m.business_connection_id or "", author=m.from_user.id
     )
+    if m.chat.id > 0 and m.business_connection_id:
+        await rpc(
+            owner,
+            "discover",
+            chat=m.chat.id,
+            origin=m.business_connection_id,
+            label=m.chat.full_name or "",
+        )
     if not (await rpc(owner, "check", **args))["allowed"]:
         return
     # For groups Telegram exposes a chat-level timer via getChat.

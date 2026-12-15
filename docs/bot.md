@@ -6,7 +6,9 @@ Use the private chat with the bot for controls. NETSOR follows your Telegram lan
 
 | Command | Where | Effect |
 | --- | --- | --- |
-| `/start` | Private | Home or consent screen |
+| `/start` | Private | Home and one-time owner activation for all available private Business chats |
+| `/security` | Private | Optional six-digit PIN, permissions and owner activity log |
+| `/lock` | Private | Lock PIN-protected access immediately |
 | `/language` | Private | Switch English and Russian |
 | `/server` | Owner, private | Review versions, install a prepared update or restart NETSOR |
 | `/find ID` | Private | Open an accessible record |
@@ -30,3 +32,7 @@ Only received [Business events](https://core.telegram.org/bots/api#update) can b
 Attachments from albums are stored separately with a common identifier. Files are limited to 45,000,000 bytes per attachment and subject to [Telegram download limits](https://core.telegram.org/bots/api#getfile). Timed and protected content with known markers is skipped. Use test chats with auto-delete disabled.
 
 The archive group gets encrypted PGN, a record ID, time, part number and optional chess diagram. Use the button to request a private restoration from the local database. Decrypted results are sent through Telegram. Users can delete their own records. Withdrawing consent stops new collection and keeps earlier records until deletion or expiry. Shortening retention can remove existing records. Telegram may refuse to remove older group posts.
+
+Private chats are automatically included after one owner confirmation. The owner handles notice and consent for current and future contacts. NETSOR sends nothing on the owner's behalf. A contact can opt out with /stop. Group sources still require /agree.
+
+The optional PIN locks after five minutes of inactivity. Five incorrect attempts block verification for fifteen minutes. Telegram processes keypad interactions. Never reuse a Telegram login code. The PIN does not hide messages already sent to Telegram. Restore requests are limited to five per minute per user.

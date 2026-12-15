@@ -47,7 +47,7 @@ Both commands run code from `main` and use elevated privileges for deployment. [
 1. **Enable Business** in [BotFather](https://t.me/BotFather), then open your bot and send `/start`.
 2. **Connect your account** in Telegram Business settings. Select test chats without auto-delete.
 3. **Choose a private archive group.** Add the bot, send `/destination` there and confirm privately.
-4. **Get consent.** Each contact opens the bot and opts in. Enable their chat in **Settings → Chats and groups**.
+4. **Enable archiving once.** The owner confirms that contacts were notified and agreed. All available private Business chats are included automatically, including new ones. Contacts need no bot interaction. Use Settings to pause individual chats.
 
 | In the bot | What you can do |
 | --- | --- |

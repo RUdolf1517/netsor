@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from aiogram.types import InlineKeyboardButton as Button
 from aiogram.types import InlineKeyboardMarkup
 
+from . import guard, panels
 from .i18n import select, tr
 from .ipc import rpc, settings
 from .maintenance import panel
@@ -15,8 +16,16 @@ _restores = {}
 async def send_restored(bot, uid, key):
     try:
         await restore(bot, uid, key)
-    except Exception:
+    except Exception as exc:
         try:
+            if isinstance(exc, BlockingIOError):
+                return await bot.send_message(
+                    uid,
+                    tr(
+                        "Лимит расшифровок. Повторите через минуту.",
+                        "Restore limit reached. Try in a minute.",
+                    ),
+                )
             await bot.send_message(
                 uid,
                 tr(
@@ -109,7 +118,12 @@ async def group(bot, m, owner):
         ),
         reply_markup=keyboard(
             [
-                [(tr("Подтвердить", "Confirm"), f"group:{cmd[1:]}:{chat}")],
+                [
+                    (
+                        tr("Подтвердить", "Confirm"),
+                        guard.confirmation(uid, f"group:{cmd[1:]}:{chat}"),
+                    )
+                ],
                 [(tr("Отмена", "Cancel"), "home")],
             ]
         ),
@@ -126,10 +140,20 @@ async def menu(bot, owner, uid, action="home", message_id=None):
             layout.append([(tr("← Назад", "← Back"), back)])
         if message_id:
             await bot.edit_message_text(
-                text, chat_id=uid, message_id=message_id, reply_markup=keyboard(layout)
+                text,
+                chat_id=uid,
+                message_id=message_id,
+                reply_markup=keyboard(layout),
+                disable_web_page_preview=True,
             )
         else:
-            await bot.send_message(uid, text, reply_markup=keyboard(layout))
+            await bot.send_message(
+                uid,
+                text,
+                reply_markup=keyboard(layout),
+                protect_content=True,
+                disable_web_page_preview=True,
+            )
 
     op, *args = action.split(":")
     if op == "lang":
@@ -137,46 +161,134 @@ async def menu(bot, owner, uid, action="home", message_id=None):
             return await show("Язык / Language", [LANG])
         await select(uid, choice=args[0])
         op = "home"
-    if op in ("server", "prepare", "apply"):
-        return await panel(uid, owner, op, args, show)
-    if op == "home":
-        if not root:
-            return await show(
-                tr(f"NETSOR · владелец {owner}\n\n", f"NETSOR · owner {owner}\n\n")
-                + notice(),
-                [
-                    [
-                        (tr("Согласен", "I agree"), "consent"),
-                        (tr("Отозвать", "Withdraw"), "stop"),
-                    ],
-                    [(tr("📦 Архив", "📦 Archive"), "list:0:")],
-                    LANG,
-                ],
-                None,
-            )
-        state = (
-            tr("🟢 Подключён", "🟢 Connected")
-            if info["connected"]
-            else tr("⚪ Отключён", "⚪ Disconnected")
-        )
+    if op == "noop":
+        return
+    if op == "stop":
+        guard.cancel(uid)
+        await rpc(uid, "consent", chat=uid, on=False)
         return await show(
             tr(
-                f"🔐 NETSOR · экспериментальная версия\n\nTelegram Business · {state}\nЗаписей {info['count']} · В очереди {info['pending']}\nОшибок кодирования {info['failed']} · Проверить отправку {info['uncertain']}\n\nТолько для синтетических данных.",
-                f"🔐 NETSOR · experimental\n\nTelegram Business · {state}\nRecords {info['count']} · Queued {info['pending']}\nEncoding errors {info['failed']} · Check delivery {info['uncertain']}\n\nSynthetic data only.",
-            ),
-            home() + [LANG],
+                "Сбор для вашего диалога остановлен.",
+                "Collection for your chat has stopped.",
+            )
+        )
+    if op == "lock":
+        guard.cancel(uid)
+        await rpc(uid, "lock")
+    pin = await rpc(uid, "pin_state")
+    if op == "home":
+        guard.cancel(uid)
+    if op in ("pin", "key"):
+        if pin.get("wait"):
+            return await show(
+                tr(
+                    "Слишком много попыток. Осталось секунд: ",
+                    "Too many attempts. Seconds remaining: ",
+                )
+                + str(pin["wait"])
+            )
+        return await guard.keypad(uid, op, args, show)
+    if pin.get("locked"):
+        guard.cancel(uid)
+        return await show(
+            tr("🔒 NETSOR · доступ заблокирован", "🔒 NETSOR · access locked"),
+            [[(tr("Открыть по PIN", "Unlock with PIN"), "pin:unlock")], LANG],
             None,
         )
-    if op in ("consent", "stop"):
-        await rpc(uid, "consent", chat=uid, on=op == "consent")
+    if pin.get("enabled"):
+        await rpc(uid, "interactive")
+    if op in ("server", "prepare", "apply"):
+        return await panel(uid, owner, op, args, show)
+    if op == "confirm":
+        op, *args = guard.consume(uid, args[0]).split(":")
+    elif op in (
+        "group",
+        "restore",
+        "erase",
+        "grant",
+        "source",
+        "retry",
+        "set",
+        "enable",
+    ):
+        raise PermissionError
+    if op == "enable" and root:
+        await rpc(uid, "enable")
         return await show(
             tr(
-                f"Согласие сохранено. Ваш ID {uid}.",
-                f"Consent recorded. Your ID is {uid}.",
-            )
-            if op == "consent"
-            else tr("Согласие отозвано.", "Consent withdrawn.")
+                "✅ Архив включён для всех доступных личных диалогов. Бот ничего не отправляет собеседникам.",
+                "✅ Archive enabled for all available private chats. The bot will not message your contacts.",
+            ),
+            [[(tr("Открыть архив", "Open archive"), "list:0:")]],
         )
+    if op == "home":
+        if not root:
+            rows = [[(tr("📦 Мои записи", "📦 My records"), "list:0:")]]
+            if info.get("admin") or info.get("reader") or pin.get("enabled"):
+                rows.append([(tr("🔐 Безопасность", "🔐 Security"), "security")])
+            rows.append(LANG)
+            return await show(
+                tr(
+                    f"♞ NETSOR · личный кабинет\nВаш ID {uid}\n\nДоступ к расшифровке выдаёт владелец. Остановить сбор для вашего диалога — /stop.",
+                    f"♞ NETSOR · Private area\nYour ID {uid}\n\nThe owner controls decryption access. Use /stop to opt out of collection for your chat.",
+                ),
+                rows,
+                None,
+            )
+        overview = await rpc(uid, "overview")
+        ready = info.get("enabled") and info["connected"]
+        status = (
+            tr("🟢 Активен", "🟢 Active")
+            if ready
+            else tr("⚪ Требуется настройка", "⚪ Setup required")
+        )
+        lines = [
+            f"♞  NETSOR    /    {status}",
+            tr("Только тестовые данные", "Synthetic data only"),
+            "",
+            tr(
+                f"📦 Записей  {info['count']}     ·     Диалогов  {overview.get('sources', 0)}",
+                f"📦 Records  {info['count']}     ·     Chats  {overview.get('sources', 0)}",
+            ),
+            tr("💾 База", "💾 Database")
+            + f"  {overview.get('bytes', 0) / 1048576:.1f} MiB   ·   "
+            + tr("Очередь", "Queue")
+            + f"  {info['pending']}",
+        ]
+        rows = home()
+        if not info.get("connected"):
+            lines.append(
+                tr(
+                    "① Подключите бота в Telegram Business.",
+                    "① Connect the bot in Telegram Business.",
+                )
+            )
+        if not info.get("enabled"):
+            lines.append(
+                tr(
+                    "② Включите архив для всех доступных диалогов.",
+                    "② Enable archiving for all available chats.",
+                )
+            )
+            rows.insert(0, [(tr("▶ Включить архив", "▶ Enable archive"), "ask:enable")])
+        if not info.get("destination"):
+            lines.append(
+                tr(
+                    "③ Отправьте /destination в архивной группе.",
+                    "③ Send /destination in your archive group.",
+                )
+            )
+        if info["failed"] or info["uncertain"]:
+            lines.append(
+                tr(
+                    "⚠️ Ошибки кодирования / проверить доставку",
+                    "⚠️ Encoding failures / check delivery",
+                )
+                + f"  {info['failed']} / {info['uncertain']}"
+            )
+        if pin.get("enabled"):
+            rows.append([(tr("🔒 Заблокировать", "🔒 Lock now"), "lock")])
+        return await show("\n".join(lines), rows + [LANG], None)
     if op == "group" and info["admin"]:
         command, raw = args
         chat = int(raw)
@@ -204,119 +316,94 @@ async def menu(bot, owner, uid, action="home", message_id=None):
                     "Сбор NETSOR остановлен.", "NETSOR has stopped collecting messages."
                 ),
             )
-            await rpc(uid, "source", chat=chat, on=command == "netsor")
-        return await show(tr("Настройка группы сохранена.", "Group settings saved."))
-    if op == "list":
-        offset = int(args[0])
-        event = args[1]
-        rows = [
-            [
-                (tr("🗑 Удалённые", "🗑 Deleted"), "list:0:deleted"),
-                (tr("✏️ Изменённые", "✏️ Edited"), "list:0:edited"),
-            ]
-        ]
-        rows.append(
-            [
-                (tr("🖼 Медиа", "🖼 Media"), "list:0:media"),
-                (tr("🔎 Дата и чат", "🔎 Date and chat"), "filters"),
-            ]
-        )
-        query = {}
-        if event.startswith("chat="):
-            query["chat"] = int(event[5:])
-        elif event.startswith("date="):
-            query["date"] = event[5:]
-        elif event == "media":
-            query["media"] = True
-        else:
-            query["event"] = event
-        entries = (await rpc(uid, "list", offset=offset, **query))["rows"]
-        for key, chat, ts, kind, ready, mine in entries[:5]:
-            rows.append(
-                [(f"{'📦' if ready else '⏳'} {date(ts)} · {key[:6]}", "item:" + key)]
+            details = await bot.get_chat(chat)
+            await rpc(
+                uid,
+                "source",
+                chat=chat,
+                on=command == "netsor",
+                label=details.title or "",
             )
-        if len(entries) > 5:
-            rows.append([(tr("Далее →", "Next →"), f"list:{offset + 5}:{event}")])
-        if offset:
-            rows.append([(tr("← Ранее", "← Previous"), f"list:{offset - 5}:{event}")])
-        return await show(
-            tr("📦 Архив · поиск через /find ID", "📦 Archive · search with /find ID"),
-            rows,
-        )
-    if op == "filters":
-        return await show(
-            tr(
-                "Отправьте /date ГГГГ-ММ-ДД для поиска по дате UTC или /chat ID для выбора диалога.",
-                "Send /date YYYY-MM-DD to search by UTC date or /chat ID to select a conversation.",
-            ),
-            back="list:0:",
-        )
-    if op == "item":
-        key = args[0]
-        entries = (await rpc(uid, "list", id=key))["rows"]
-        if not entries:
-            return await show(tr("Запись недоступна.", "Record unavailable."))
-        _, chat, ts, kind, ready, mine = entries[0]
-        rows = []
-        if ready:
-            rows.append([(tr("🔓 Восстановить", "🔓 Restore"), "ask:restore:" + key)])
-        if mine or root:
-            rows.append([(tr("Удалить", "Delete"), "ask:erase:" + key)])
-        return await show(
-            tr(f"{key}\nЧат {chat} · {date(ts)}", f"{key}\nChat {chat} · {date(ts)}"),
-            rows,
-            "list:0:",
-        )
+        return await show(tr("Настройка группы сохранена.", "Group settings saved."))
+    if op in ("list", "item", "history", "calendar"):
+        return await panels.archive(uid, root, op, args, show)
+    if op in ("security", "audit", "rights", "candidates"):
+        return await panels.security(uid, root, pin, op, args, show)
     if op == "ask":
-        return await show(
-            tr("Подтвердите действие ", "Confirm ")
-            + {
-                "restore": tr("восстановления", "restoration"),
-                "erase": tr("удаления", "deletion"),
-                "grant": tr("изменения доступа", "permission changes"),
-                "source": tr("изменения источника", "source changes"),
-                "retry": tr("повторной отправки", "resending"),
-                "set": tr("изменения настроек", "settings changes"),
-            }.get(args[0], "")
-            + ". "
-            + {
-                "restore": tr(
-                    "Открытые данные будут отправлены в этот чат Telegram.",
-                    "The decrypted content will be sent to this Telegram chat.",
-                ),
-                "erase": tr(
-                    "Запись и ключ будут удалены.",
-                    "The record and key will be deleted.",
-                ),
-                "retry": tr(
-                    "Возможна повторная публикация.", "This may create a duplicate."
-                ),
-                "grant": (
-                    tr("Выдать доступ", "Grant access")
-                    if args[-1] == "1"
-                    else tr("Отозвать доступ", "Revoke access")
+        task = args[0]
+        if task not in ("erase", "restore") and not root:
+            raise PermissionError
+        prompt = tr("Подтвердите действие", "Confirm action")
+        if task == "enable":
+            prompt = tr(
+                "Включить архив для всех личных чатов?\n\nЯ подтверждаю, что предупредил собеседников и получил согласие на архивирование. Это относится и к новым диалогам, доступным через Telegram Business.\n\nБот не пишет от моего имени. Только тестовые данные.",
+                "Enable all private chats?\n\nI confirm I have notified my contacts and obtained consent for archiving. This includes new chats available through Telegram Business.\n\nThe bot will not message contacts on my behalf. Synthetic data only.",
+            )
+        elif task == "grant":
+            scope = (
+                tr("администратор групп", "group administrator")
+                if args[2] == "0"
+                else tr(
+                    "расшифровка всех записей чата ", "decrypt all records in chat "
                 )
-                + tr(
-                    f" · пользователь {args[1]} · чат или роль {args[2] if len(args) > 2 else ''}",
-                    f" · user {args[1]} · chat or role {args[2] if len(args) > 2 else ''}",
-                ),
-                "source": (
-                    tr("Включить", "Enable")
-                    if args[-1] == "1"
-                    else tr("Остановить", "Stop")
+                + args[2]
+            )
+            prompt = (
+                tr("Выдать доступ", "Grant access")
+                if args[3] == "1"
+                else tr("Отозвать доступ", "Revoke access")
+            )
+            prompt += f"\nID {args[1]} · {scope}"
+        elif task == "source":
+            prompt = (
+                tr("Включить сбор", "Resume collection")
+                if args[-1] == "1"
+                else tr("Остановить сбор", "Pause collection")
+            ) + f" · {args[1]}?"
+        elif task == "set":
+            if args[1] in flags():
+                prompt = (
+                    flags()[args[1]]
+                    + " · "
+                    + (
+                        tr("включить?", "turn on?")
+                        if args[2] == "1"
+                        else tr("выключить?", "turn off?")
+                    )
                 )
-                + tr(f" сбор для {args[1]}", f" collection for {args[1]}"),
-                "set": (
+            elif args[1] == "retention_days":
+                prompt = (
                     tr(
                         "Срок хранения, дней. Старые записи будут удалены — ",
                         "Retention in days. Older records will be deleted — ",
                     )
-                    if args[1] == "retention_days"
-                    else tr("Порог Markdown — ", "Markdown threshold — ")
+                    + args[2]
                 )
-                + args[-1],
-            }.get(args[0], " ".join(args[1:])),
-            [[(tr("Подтвердить", "Confirm"), ":".join(args))]],
+            else:
+                prompt = tr("Порог Markdown — ", "Markdown threshold — ") + args[2]
+        elif task in ("erase", "restore", "retry"):
+            prompt = (
+                {
+                    "erase": tr(
+                        "Удалить запись и её ключ?", "Delete the record and its key?"
+                    ),
+                    "restore": tr(
+                        "Отправить открытые данные в этот личный чат Telegram?",
+                        "Send the decrypted content to this private Telegram chat?",
+                    ),
+                    "retry": tr(
+                        "Отправить ещё раз? Возможен дубль.",
+                        "Resend? This may create a duplicate.",
+                    ),
+                }[task]
+                + "\n"
+                + args[1]
+            )
+        else:
+            raise ValueError
+        return await show(
+            prompt,
+            [[(tr("Подтвердить", "Confirm"), guard.confirmation(uid, ":".join(args)))]],
         )
     if op == "restore":
         if uid in _restores or len(_restores) >= 2:
@@ -353,13 +440,6 @@ async def menu(bot, owner, uid, action="home", message_id=None):
                 "NETSOR · alpha\nPersonal Telegram Business archive. Shachofen V2 is experimental. No independent audit has been confirmed.",
             )
         )
-    if op == "security":
-        return await show(
-            tr(
-                "🔐 Управление доступом\n/grant ID ЧАТ — разрешить расшифровку\n/revoke ID ЧАТ — отозвать\nИспользуйте 0 вместо чата для роли администратора групп. Эта роль не открывает архив.",
-                "🔐 Access control\n/grant ID CHAT — allow decryption\n/revoke ID CHAT — revoke access\nUse 0 for CHAT to manage the group administrator role. This role alone does not grant archive access.",
-            )
-        )
     if op == "grant":
         await rpc(
             uid, "grant", target=int(args[0]), chat=int(args[1]), on=args[2] == "1"
@@ -369,31 +449,16 @@ async def menu(bot, owner, uid, action="home", message_id=None):
         await rpc(uid, "source", chat=int(args[0]), on=args[1] == "1")
         op = "sources"
         args = ["0"]
-    if op == "sources":
-        offset = int(args[0])
-        sources = (await rpc(uid, "sources", offset=offset))["rows"]
-        rows = [
-            [
-                (
-                    tr(
-                        f"{'🟢' if active else '⚪'} {chat} {'· нет согласия' if chat > 0 and not consent else ''}",
-                        f"{('🟢' if active else '⚪')} {chat} {'· no consent' if chat > 0 and not consent else ''}",
-                    ),
-                    f"ask:source:{chat}:{int(not active)}",
-                )
-            ]
-            for chat, active, consent in sources
-        ]
-        if len(sources) == 10:
-            rows.append([(tr("Далее →", "Next →"), f"sources:{offset + 10}")])
+    if op == "excluded":
         return await show(
             tr(
-                "Нажмите для переключения. Собеседник должен открыть бота и подтвердить согласие. Группы подключаются через /netsor.",
-                "Tap to toggle. Your contact must open the bot and confirm consent. Use /netsor to connect groups.",
+                "Сбор исключён из-за таймера или отказа участника.",
+                "Collection is excluded by a timer or opt-out.",
             ),
-            rows,
-            "cfg",
+            back="sources:0",
         )
+    if op in ("sources", "pick", "assign"):
+        return await panels.sources(uid, op, args, show)
     if op == "retry":
         await rpc(uid, "retry", id=args[0])
         return await show(tr("Передано в очередь.", "Queued."))
@@ -409,12 +474,26 @@ async def menu(bot, owner, uid, action="home", message_id=None):
             ],
             "cfg",
         )
+    if op in ("days", "threshold") and not args:
+        field, values = (
+            ("retention_days", [7, 30, 90, 365])
+            if op == "days"
+            else ("markdown_threshold", [500, 1000, 2000, 4000])
+        )
+        return await show(
+            tr("Выберите значение", "Choose a value"),
+            [[(str(v), f"ask:set:{field}:{v}") for v in values]],
+            "cfg",
+        )
     if op in ("cfg", "set"):
         cfg = await settings(uid, (args[0], int(args[1])) if op == "set" else None)
         rows = [
-            [(f"{label} {'●' if cfg[k] else '○'}", f"set:{k}:{int(not cfg[k])}")]
+            [(f"{label} {'●' if cfg[k] else '○'}", f"ask:set:{k}:{int(not cfg[k])}")]
             for k, label in flags().items()
         ]
+        rows.append(
+            [(tr("📅 Хранение", "📅 Retention"), "days"), ("Markdown", "threshold")]
+        )
         rows.append([(tr("🛠 Сервер", "🛠 Server"), "server")])
         rows.extend(
             [
@@ -434,6 +513,10 @@ async def menu(bot, owner, uid, action="home", message_id=None):
 
 def command(text):
     cmd, *args = (text or "").split() or [""]
+    if cmd == "/lock":
+        return "lock"
+    if cmd == "/security":
+        return "security"
     if cmd == "/server":
         return "server"
     if cmd == "/language":
