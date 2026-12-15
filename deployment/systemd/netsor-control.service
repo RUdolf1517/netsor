@@ -1,0 +1,8 @@
+[Unit]
+Description=Apply a prebuilt NETSOR release or restart NETSOR
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/netsorctl dispatch
+TimeoutStartSec=10min
+UMask=0077

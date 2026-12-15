@@ -1,0 +1,124 @@
+mod archive;
+mod crypto;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::{
+    SqlitePool,
+    sqlite::{SqliteConnectOptions, SqliteJournalMode},
+};
+use std::{
+    env, fs,
+    os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
+    path::PathBuf,
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::{UnixListener, UnixStream},
+    time::timeout,
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    user_id: u64,
+    #[serde(default)]
+    set: Option<(String, i64)>,
+}
+
+async fn execute(pool: &SqlitePool, owner: u64, line: &str) -> Result<Value, sqlx::Error> {
+    let Ok(req) = serde_json::from_str::<Request>(line) else {
+        return Ok(json!({"error":"invalid"}));
+    };
+    if req.user_id != owner {
+        return Ok(json!({"error":"denied"}));
+    }
+    if let Some((name, v)) = req.set {
+        let valid = match name.as_str() {
+            "graphics" | "deletions" | "edits" | "media" => matches!(v, 0 | 1),
+            "retention_days" => (1..=3650).contains(&v),
+            "markdown_threshold" => (1..=100000).contains(&v),
+            _ => false,
+        };
+        if !valid {
+            return Ok(json!({"error":"invalid"}));
+        }
+        // Column names are restricted to the literal allowlist above.
+        sqlx::query(&format!("UPDATE settings SET {name}=? WHERE id=1"))
+            .bind(v)
+            .execute(pool)
+            .await?;
+    }
+    let (graphics,edits,deletions,media,retention_days,markdown_threshold):(bool,bool,bool,bool,i64,i64)=sqlx::query_as("SELECT graphics,edits,deletions,media,retention_days,markdown_threshold FROM settings WHERE id=1").fetch_one(pool).await?;
+    Ok(
+        json!({ "graphics":graphics,"edits":edits,"deletions":deletions,"media":media,"retention_days":retention_days,"markdown_threshold":markdown_threshold }),
+    )
+}
+
+async fn serve(mut stream: UnixStream, pool: SqlitePool, owner: u64) -> std::io::Result<()> {
+    let mut line = String::new();
+    BufReader::new((&mut stream).take(66_000_000))
+        .read_line(&mut line)
+        .await?;
+    if !line.ends_with('\n') {
+        return Ok(());
+    }
+    let result = if let Ok(v) = serde_json::from_str::<Value>(&line)
+        && v.get("op").is_some()
+    {
+        archive::handle(&pool, owner as i64, v)
+            .await
+            .unwrap_or_else(|_| json!({"error":"storage"}))
+    } else {
+        execute(&pool, owner, &line)
+            .await
+            .unwrap_or_else(|_| json!({"error":"storage"}))
+    };
+    stream.write_all(format!("{result}\n").as_bytes()).await
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let owner = env::var("NETSOR_OWNER_ID")?.parse::<u64>()?;
+    if owner == 0 {
+        return Err("invalid owner".into());
+    }
+    let dir = PathBuf::from(env::var("NETSOR_RUNTIME_DIR")?);
+    let meta = fs::symlink_metadata(&dir)?;
+    if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
+        return Err("private runtime directory required".into());
+    }
+    let path = dir.join("engine.sock");
+    if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket())
+        && matches!(UnixStream::connect(&path).await,Err(e) if e.kind()==std::io::ErrorKind::ConnectionRefused)
+    {
+        fs::remove_file(&path)?
+    }
+    let listener = UnixListener::bind(&path)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    let pool = SqlitePool::connect_with(
+        SqliteConnectOptions::new()
+            .filename(env::var("NETSOR_DATABASE_PATH")?)
+            .create_if_missing(true)
+            .foreign_keys(true)
+            .journal_mode(SqliteJournalMode::Wal),
+    )
+    .await?;
+    sqlx::migrate!().run(&pool).await?;
+    sqlx::query("INSERT INTO settings(id,retention_days,markdown_threshold) VALUES(1,?,?) ON CONFLICT(id) DO NOTHING")
+ .bind(env::var("NETSOR_RETENTION_DAYS").unwrap_or("30".into()).parse::<i64>()?)
+ .bind(env::var("NETSOR_MARKDOWN_THRESHOLD").unwrap_or("2000".into()).parse::<i64>()?).execute(&pool).await?;
+    crypto::init(&pool, owner).await?;
+    if crypto::master().is_ok() {
+        tokio::spawn(crypto::worker(pool.clone()));
+    }
+    loop {
+        let (stream, _) = listener.accept().await?;
+        if stream.peer_cred()?.uid() == meta.uid() {
+            tokio::spawn(timeout(
+                Duration::from_secs(10800),
+                serve(stream, pool.clone(), owner),
+            ));
+        }
+    }
+}

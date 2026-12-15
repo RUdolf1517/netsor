@@ -1,0 +1,4 @@
+ALTER TABLE sources ADD COLUMN timed INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE audit_events (
+ action TEXT NOT NULL, actor INTEGER NOT NULL, created INTEGER NOT NULL DEFAULT(unixepoch())
+) STRICT;

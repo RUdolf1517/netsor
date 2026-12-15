@@ -1,0 +1,206 @@
+import asyncio
+import base64
+import os
+import sqlite3
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from bot.ipc import rpc
+
+BIN = Path(
+    os.getenv("NETSOR_SHACHOFEN_BIN", "target/shachofen/release/shachofen")
+).resolve()
+
+
+@unittest.skipUnless(BIN.is_file(), "build Shachofen V2 first")
+class Archive(unittest.IsolatedAsyncioTestCase):
+    async def test_roundtrip(self):
+        with (
+            tempfile.TemporaryDirectory() as d,
+            patch.dict(
+                os.environ,
+                NETSOR_OWNER_ID="1",
+                NETSOR_RUNTIME_DIR=d,
+                NETSOR_DATABASE_PATH=d + "/db",
+                NETSOR_MASTER_KEY_FILE=d + "/key",
+                NETSOR_SHACHOFEN_BIN=str(BIN),
+            ),
+        ):
+            Path(d + "/key").write_bytes(os.urandom(32))
+            p = subprocess.Popen(["target/debug/netsor-engine"])
+            try:
+                for _ in range(100):
+                    if Path(d + "/engine.sock").exists():
+                        break
+                    await asyncio.sleep(0.05)
+                await rpc(1, "connect", origin="abc")
+                await rpc(1, "destination", chat=-123)
+                await rpc(1, "source", chat=2, on=True)
+                src = dict(origin="abc", chat=2, author=2)
+                self.assertFalse((await rpc(1, "check", **src))["allowed"])
+                await rpc(2, "consent", chat=2, on=True)
+                await rpc(1, "timer", chat=2, origin="abc", on=True)
+                self.assertFalse((await rpc(1, "check", **src))["allowed"])
+                await rpc(1, "timer", chat=2, origin="abc", on=False)
+                await rpc(1, "source", chat=-90, on=True)
+                await rpc(2, "consent", chat=-90, on=True)
+                self.assertTrue(
+                    (await rpc(1, "check", chat=-90, author=2, origin=""))["allowed"]
+                )
+                self.assertFalse(
+                    (await rpc(1, "check", chat=-90, author=3, origin=""))["allowed"]
+                )
+                payload = base64.b64encode(
+                    "секрет 🔐".encode() + os.urandom(80)
+                ).decode()
+                data = dict(**src, mid=3, revision=123, data=payload)
+                entry = (await rpc(1, "save", **data))["id"]
+                self.assertEqual((await rpc(1, "save", **data))["added"], 0)
+                await rpc(1, "deleted", origin="abc", chat=2, mid=3)
+                for _ in range(120):
+                    job = await rpc(1, "next")
+                    if "data" in job:
+                        break
+                    await asyncio.sleep(0.2)
+                self.assertEqual(job["id"], entry)
+                self.assertNotIn("секрет".encode(), base64.b64decode(job["data"]))
+                self.assertNotIn("data", await rpc(1, "next"))
+                with self.assertRaises(PermissionError):
+                    await rpc(2, "restore", id=entry)
+                await rpc(1, "grant", chat=2, target=2, on=True)
+                self.assertEqual((await rpc(2, "restore", id=entry))["data"], payload)
+                await rpc(1, "ack", id=entry, n=0, mid=100)
+                await rpc(1, "graphic", id=entry, chat=-123, mid=101)
+                with sqlite3.connect(d + "/db") as con:
+                    con.execute("UPDATE parts SET pgn=x'0001'")
+                with self.assertRaises(RuntimeError):
+                    await rpc(1, "restore", id=entry)
+                await rpc(2, "erase", id=entry)
+                self.assertFalse((await rpc(1, "list"))["rows"])
+                self.assertEqual(
+                    sorted((await rpc(1, "cleanup"))["rows"]),
+                    [[-123, 100], [-123, 101]],
+                )
+                from unittest.mock import AsyncMock
+
+                from aiogram.types import Update
+
+                from bot.main import process
+                from bot.records import restore
+
+                bot = AsyncMock()
+                msg = {
+                    "business_connection_id": "abc",
+                    "message_id": 19,
+                    "date": 1740000000,
+                    "text": "Проверка",
+                    "from": {"id": 2, "first_name": "Demo", "is_bot": False},
+                    "chat": {"id": 2, "first_name": "Demo", "type": "private"},
+                }
+                await process(
+                    bot,
+                    1,
+                    Update.model_validate({"update_id": 124, "business_message": msg}),
+                )
+                msg["text"] = "Обновлено"
+                await process(
+                    bot,
+                    1,
+                    Update.model_validate(
+                        {"update_id": 125, "edited_business_message": msg}
+                    ),
+                )
+                self.assertEqual(len((await rpc(1, "list", event="edited"))["rows"]), 2)
+                for _ in range(120):
+                    items = (await rpc(1, "list"))["rows"]
+                    if all(row[4] for row in items):
+                        break
+                    await asyncio.sleep(0.2)
+                await restore(bot, 1, items[1][0])
+                bot.send_message.assert_awaited_once_with(
+                    1, "Проверка", protect_content=True, disable_web_page_preview=True
+                )
+                await rpc(1, "connect", origin=None)
+                self.assertFalse((await rpc(1, "check", **src))["allowed"])
+            finally:
+                p.terminate()
+                p.wait()
+
+    async def test_unavailable_codec_and_restart(self):
+        with (
+            tempfile.TemporaryDirectory() as d,
+            patch.dict(
+                os.environ,
+                NETSOR_OWNER_ID="1",
+                NETSOR_RUNTIME_DIR=d,
+                NETSOR_DATABASE_PATH=d + "/db",
+                NETSOR_MASTER_KEY_FILE=d + "/key",
+                NETSOR_SHACHOFEN_BIN=d + "/codec",
+            ),
+        ):
+            key = Path(d) / "key"
+            codec = Path(d) / "codec"
+            key.write_bytes(os.urandom(32))
+            codec.symlink_to(BIN)
+
+            async def boot():
+                proc = await asyncio.create_subprocess_exec(
+                    "target/debug/netsor-engine"
+                )
+                self.addAsyncCleanup(stop, proc)
+                for _ in range(120):
+                    self.assertIsNone(proc.returncode)
+                    try:
+                        await rpc(1, "status")
+                        return proc
+                    except (FileNotFoundError, ConnectionRefusedError):
+                        await asyncio.sleep(0.05)
+                self.fail("startup timeout")
+
+            async def stop(proc):
+                if proc.returncode is None:
+                    proc.terminate()
+                    await proc.wait()
+
+            first = await boot()
+            codec.unlink()
+            await rpc(1, "connect", origin="test")
+            await rpc(1, "destination", chat=-1)
+            await rpc(1, "source", chat=2, on=True)
+            await rpc(2, "consent", chat=2, on=True)
+            secret = b"synthetic test canary 58da439fc"
+            result = await rpc(
+                1,
+                "save",
+                chat=2,
+                author=2,
+                mid=1,
+                revision=1,
+                origin="test",
+                data=base64.b64encode(secret).decode(),
+            )
+            await rpc(1, "deleted", origin="test", chat=2, mid=1)
+            with sqlite3.connect(d + "/db") as con:
+                for _ in range(80):
+                    if con.execute("SELECT failures FROM entries").fetchone()[0]:
+                        break
+                    await asyncio.sleep(0.05)
+                self.assertEqual(
+                    con.execute("SELECT failures FROM entries").fetchone()[0], 1
+                )
+                self.assertNotIn("data", await rpc(1, "next"))
+                for file in Path(d).glob("db*"):
+                    self.assertNotIn(secret, file.read_bytes())
+                await stop(first)
+                con.execute("UPDATE entries SET retry=0")
+            codec.symlink_to(BIN)
+            await boot()
+            for _ in range(100):
+                job = await rpc(1, "next")
+                if "id" in job:
+                    break
+                await asyncio.sleep(0.1)
+            self.assertEqual(job["id"], result["id"])

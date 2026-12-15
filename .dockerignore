@@ -1,0 +1,8 @@
+**
+!Cargo.toml
+!Cargo.lock
+!requirements.txt
+!src/*.rs
+!migrations/*.sql
+!bot/*.py
+!target/codec-src.tar

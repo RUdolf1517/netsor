@@ -1,0 +1,32 @@
+# Bot guide
+
+Use the private chat with the bot for controls. NETSOR follows your Telegram language on first use and saves a preference per user. Select English or Russian to change it. Other Telegram languages default to English.
+
+## Commands
+
+| Command | Where | Effect |
+| --- | --- | --- |
+| `/start` | Private | Home or consent screen |
+| `/language` | Private | Switch English and Russian |
+| `/server` | Owner, private | Review versions, install a prepared update or restart NETSOR |
+| `/find ID` | Private | Open an accessible record |
+| `/date YYYY-MM-DD` | Private | Filter by archive date in UTC |
+| `/chat ID` | Private | Filter by source chat |
+| `/stop` | Private or group | Withdraw consent for that source |
+| `/destination` | Archive group | Ask the owner to confirm the encrypted destination |
+| `/netsor` and `/off` | Source group | Start or stop collection after administrator confirmation |
+| `/agree` | Source group | Opt in as an author |
+| `/days 30` | Owner, private | Set retention to 1–3650 days |
+| `/threshold 2000` | Owner, private | Set Markdown threshold to 1–100000 characters |
+| `/grant USER_ID CHAT_ID` | Owner, private | Allow decryption of all stored versions from one chat |
+| `/revoke USER_ID CHAT_ID` | Owner, private | Remove the grant |
+
+Set CHAT_ID to 0 to manage the group administrator role. The role alone grants no decryption or server permissions. A group operator must also be a Telegram administrator of the group. Grant the bot sufficient visibility to verify administrators and receive ordinary group messages.
+
+## Archive behavior
+
+Only received [Business events](https://core.telegram.org/bots/api#update) can be archived. Missed history cannot be recovered. Group sources support new messages and edits. The Bot API has no general deletion feed for ordinary groups. The destination is excluded from sources. Changing it redirects pending deliveries.
+
+Attachments from albums are stored separately with a common identifier. Files are limited to 45,000,000 bytes per attachment and subject to [Telegram download limits](https://core.telegram.org/bots/api#getfile). Timed and protected content with known markers is skipped. Use test chats with auto-delete disabled.
+
+The archive group gets encrypted PGN, a record ID, time, part number and optional chess diagram. Use the button to request a private restoration from the local database. Decrypted results are sent through Telegram. Users can delete their own records. Withdrawing consent stops new collection and keeps earlier records until deletion or expiry. Shortening retention can remove existing records. Telegram may refuse to remove older group posts.

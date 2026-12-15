@@ -1,0 +1,27 @@
+[Unit]
+Description=NETSOR archive
+After=local-fs.target
+
+[Service]
+User=netsor
+Group=netsor
+WorkingDirectory=/opt/netsor/current
+EnvironmentFile=/etc/netsor/engine.env
+LoadCredential=master:/etc/netsor/master.key
+ExecStart=/opt/netsor/current/bin/netsor-engine
+RuntimeDirectory=netsor
+RuntimeDirectoryMode=0700
+StateDirectory=netsor
+StateDirectoryMode=0700
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectHome=yes
+ProtectSystem=strict
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

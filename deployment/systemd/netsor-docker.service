@@ -1,0 +1,17 @@
+[Unit]
+Description=NETSOR Compose stack
+Requires=docker.service
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/netsor/current
+ExecStartPre=/usr/bin/install -d -m700 -o netsor -g netsor /run/netsor-docker
+ExecStart=/usr/bin/docker compose --env-file compose.env up -d --wait --wait-timeout 100 --pull never
+ExecStop=/usr/bin/docker compose --env-file compose.env down
+TimeoutStartSec=150
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target

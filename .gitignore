@@ -1,0 +1,16 @@
+/target/
+/.deps/
+/.venv/
+/.run/
+__pycache__/
+.env*
+!.env.example
+*.db*
+*.key
+*.pgn
+*.session*
+
+*.env
+*.sqlite*
+*.bak
+.ruff_cache/
