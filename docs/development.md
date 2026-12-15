@@ -17,7 +17,7 @@ cargo clippy --locked --all-targets -- -D warnings
 
 The Python integration tests use a temporary private socket and synthetic events. Tests requiring Shachofen are skipped if the CLI is absent. Rust tests use smaller chunks to exercise multipart paths. The host controller test substitutes service commands in a temporary directory.
 
-For a Docker build run `scripts/codec-source.sh` first, then `docker build -t netsor:dev .`. The source script exports the pinned upstream tree to target/codec-src.tar. Both codec scripts accept a path to a clean local checkout at the pinned revision. For vps.sh set NETSOR_CODEC_SOURCE to that path.
+For a Docker build run `scripts/codec-source.sh` first, then `docker build -t netsor:dev .`. The source script uses curl and sha256sum to verify the pinned archive before exporting Cargo files and crates to target/codec-src.tar. Both codec scripts accept a path to a clean local checkout at the pinned revision. For vps.sh set NETSOR_CODEC_SOURCE to that path.
 
 ## Data flow
 

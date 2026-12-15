@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build as the checkout owner. Escalate only for host setup and Docker.
+# Build as the invoking user. Escalate only for host setup and Docker.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:-}
@@ -26,17 +26,20 @@ if [[ $operation == install ]]; then
     grep -Eq '^NETSOR_BOT_TOKEN=[0-9]+:[a-zA-Z0-9_-]+$' .env
 fi
 version=$(awk -F '"' '/^version =/{print $2; exit}' Cargo.toml)
-release=$version-$(git rev-parse --short HEAD)-$(date -u +%Y%m%d%H%M%S)
+revision=${NETSOR_ARCHIVE_REVISION:-}
+if [[ -z $revision ]]; then revision=$(git rev-parse HEAD); fi
+[[ $revision =~ ^[0-9a-f]{64}$ ]] || { echo "Invalid NETSOR revision" >&2; exit 1; }
+release=$version-${revision:0:12}-$(date -u +%Y%m%d%H%M%S)
 case "$mode" in
     docker)
         "${root[@]}" docker compose version
-        scripts/codec-source.sh "${NETSOR_CODEC_SOURCE:-target/upstream}"
+        scripts/codec-source.sh "${NETSOR_CODEC_SOURCE:-}"
         "${root[@]}" docker build -t "netsor:$release" .
         ;;
     native)
         python3.12 --version
         cargo build --locked --release
-        scripts/build-codec.sh "${NETSOR_CODEC_SOURCE:-target/upstream}"
+        scripts/build-codec.sh "${NETSOR_CODEC_SOURCE:-}"
         ;;
 esac
 "${root[@]}" scripts/install.sh "$mode" "$operation" "$release"
