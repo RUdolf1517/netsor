@@ -15,5 +15,8 @@ jobs:
       - run: .venv/bin/python -m unittest discover -s tests -v
       - run: mkdir -m700 .run && NETSOR_RUNTIME_DIR=$PWD/.run NETSOR_SHACHOFEN_BIN=$PWD/target/shachofen/release/shachofen cargo test --locked -- --include-ignored
       - run: for file in scripts/*; do bash -n "$file" || exit 1; done
-      - run: RELEASE=ci APP_UID=10001 APP_GID=10001 docker compose --env-file /dev/null config --no-env-resolution --quiet
+      - run: |
+          sudo install -d -m700 /etc/netsor
+          sudo touch /etc/netsor/{bot,engine}.env
+          sudo env RELEASE=ci APP_UID=10001 APP_GID=10001 docker compose --env-file /dev/null config --quiet
       - run: docker build -t netsor:ci . && scripts/test-image.sh netsor:ci
