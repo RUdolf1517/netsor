@@ -77,9 +77,10 @@ async fn serve(mut stream: UnixStream, pool: SqlitePool, owner: u64) -> std::io:
     let result = match protocol::parse(&line) {
         Ok(Some(request)) => {
             let op = request.op;
-            let response = archive::handle(&pool, owner as i64, request.body, &mut reader, &mut output)
-                .await
-                .unwrap_or_else(|_| json!({"error":"storage"}));
+            let response =
+                archive::handle(&pool, owner as i64, request.body, &mut reader, &mut output)
+                    .await
+                    .unwrap_or_else(|_| json!({"error":"storage"}));
             protocol::record(op, &response);
             response
         }

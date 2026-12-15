@@ -4,7 +4,9 @@ import secrets
 import time
 from pathlib import Path
 
+from . import health
 from .i18n import tr
+from .ipc import rpc
 
 CONTROL = Path("/var/lib/netsor-control")
 _pending = None
@@ -23,6 +25,11 @@ async def panel(uid, owner, op, args, show):
         raise PermissionError
     current = state("current")
     staged = state("staged")
+    if op == "server":
+        data = await rpc(uid, "metrics")
+        summary = "\n\n".join(health.render(page, data) for page in health.PAGES)
+        if not current:
+            return await show(summary, health.links(), "cfg")
     if not current:
         return await show(
             tr(
@@ -51,8 +58,8 @@ async def panel(uid, owner, op, args, show):
             tr(
                 f"🛠 Сервер · {state('mode')}\nВерсия {current}\nПоследняя операция · {result}",
                 f"🛠 Server · {state('mode')}\nVersion {current}\nLast operation · {result}",
-            ),
-            rows,
+            ) + "\n\n" + summary,
+            rows + health.links(),
             "cfg",
         )
     if state("result") == "busy":

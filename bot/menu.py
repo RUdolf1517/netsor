@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from aiogram.types import InlineKeyboardButton as Button
 from aiogram.types import InlineKeyboardMarkup
 
-from . import guard, panels
+from . import guard, health, panels
 from .i18n import select, tr
 from .ipc import rpc, settings
 from .maintenance import panel
@@ -197,6 +197,11 @@ async def menu(bot, owner, uid, action="home", message_id=None):
         )
     if pin.get("enabled"):
         await rpc(uid, "interactive")
+    if op in health.PAGES:
+        if not root:
+            raise PermissionError
+        data = await rpc(uid, "metrics")
+        return await show(health.render(op, data), health.links(), "server")
     if op in ("server", "prepare", "apply"):
         return await panel(uid, owner, op, args, show)
     if op == "confirm":
@@ -517,6 +522,8 @@ def command(text):
         return "lock"
     if cmd == "/security":
         return "security"
+    if cmd.removeprefix("/") in health.PAGES and cmd.startswith("/"):
+        return cmd[1:]
     if cmd == "/server":
         return "server"
     if cmd == "/language":

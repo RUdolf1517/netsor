@@ -2,7 +2,18 @@ use anyhow::Result;
 use serde_json::{Value, json};
 use sqlx::{SqlitePool, query_scalar};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs};
+
+static LAST_PRESSURE: AtomicU64 = AtomicU64::new(0);
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
 
 const MIB: u64 = 1024 * 1024;
 
@@ -54,7 +65,11 @@ impl Budget {
 }
 
 pub fn available(growth: u64, scratch: u64) -> Result<bool> {
-    Ok(Budget::read()?.fits(growth, scratch))
+    let fits = Budget::read()?.fits(growth, scratch);
+    if !fits {
+        LAST_PRESSURE.store(now(), Ordering::Relaxed);
+    }
+    Ok(fits)
 }
 
 pub fn expansion(size: u64) -> u64 {
@@ -98,9 +113,10 @@ pub async fn report(db: &SqlitePool) -> Result<Value> {
         .ok()
         .and_then(|path| fs::read_to_string(path).ok())
         .and_then(|stamp| stamp.trim().parse::<u64>().ok());
+    let recent = now().saturating_sub(LAST_PRESSURE.load(Ordering::Relaxed)) < 90;
     Ok(json!({
         "db": b.db, "wal": b.wal, "free": b.disk, "scratch": b.scratch, "quota": b.quota,
-        "pressure": !b.fits(MIB, MIB), "rss":rss, "codec":codec, "backup":backup,
+        "pressure": recent || !b.fits(MIB, MIB), "rss":rss, "codec":codec, "backup":backup,
         "pending":pending, "age":age, "failed":failed, "inbox":inbox, "lost":lost,
         "uncertain":uncertain, "ready":ready, "cleanup":cleanup, "completed_5m":rate,
         "stalled":age>=900 && rate==0, "engine":env!("CARGO_PKG_VERSION"),

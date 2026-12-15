@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import time
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -54,6 +55,31 @@ def verify(folder):
     return info
 
 
+def backup_space(root, extra):
+    reserve = int(os.getenv("NETSOR_MIN_FREE_MIB", "64")) * 1048576
+    quota = int(os.getenv("NETSOR_BACKUP_QUOTA_MIB", "0")) * 1048576
+    if min(reserve, quota) < 0:
+        raise ValueError("invalid backup budget")
+    if shutil.disk_usage(root).free < reserve + extra:
+        raise OSError("backup free space reserve")
+    if quota:
+        used = sum(p.stat().st_size for p in root.rglob("*") if p.is_file())
+        if used + extra > quota:
+            raise OSError("backup quota exceeded")
+
+
+def mark_verified():
+    marker = os.getenv("NETSOR_BACKUP_MARKER")
+    if marker:
+        path = Path(marker)
+        if path.name != "netsor-verified.timestamp":
+            raise ValueError("unexpected marker name")
+        with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+            stamp = Path(tmp) / path.name
+            stamp.write_text(str(int(time.time())))
+            stamp.replace(path)
+
+
 def backup(source, root, keep):
     if keep < 1:
         raise ValueError("keep must be positive")
@@ -66,7 +92,15 @@ def backup(source, root, keep):
         folder = Path(tmp)
         path = folder / "archive.db"
         with readonly(source) as src, closing(sqlite3.connect(path)) as db:
-            src.backup(db, pages=128)
+            pages = src.execute("PRAGMA page_count").fetchone()[0]
+            block = src.execute("PRAGMA page_size").fetchone()[0]
+            backup_space(root, pages * block + 1048576)
+
+            def monitor(status, remaining, total):
+                if remaining % 4096 < 128:
+                    backup_space(root, remaining * block)
+
+            src.backup(db, pages=128, progress=monitor)
             db.execute("PRAGMA journal_mode=DELETE").fetchone()
             owner, verifier = db.execute("SELECT owner,verifier FROM config").fetchone()
             records = {}
@@ -83,6 +117,7 @@ def backup(source, root, keep):
                 records[key] = dict(id=key, wrapped=wrapped.hex(), count=len(hashes), hashes=hashes)
         body = dict(version=1, owner=owner, codec=CODEC, records=records, sha256=digest(path))
         sealed = engine("seal", json.dumps(body).encode(), verifier.hex())
+        backup_space(root, len(sealed))
         (folder / "manifest.enc").write_bytes(sealed)
         verify(folder)
         for file in (path, folder / "manifest.enc"):
@@ -94,6 +129,7 @@ def backup(source, root, keep):
         os.fsync(fd)
     finally:
         os.close(fd)
+    mark_verified()
     owned = []
     for old in root.glob("snapshot-*"):
         if old.is_symlink() or not re.fullmatch(r"snapshot-\d{8}T\d{12}-[a-f0-9]{8}", old.name):

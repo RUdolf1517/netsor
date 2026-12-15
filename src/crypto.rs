@@ -239,7 +239,10 @@ async fn step(pool: &SqlitePool) -> Result<bool> {
         let load = |n: usize| {
             if let Some(bytes) = &legacy {
                 let chunk = &bytes[n * PART..bytes.len().min((n + 1) * PART)];
-                ensure!(crate::health::available(0, chunk.len() as u64 * 18 + 65536)?);
+                ensure!(crate::health::available(
+                    0,
+                    chunk.len() as u64 * 18 + 65536
+                )?);
                 return Ok(Zeroizing::new(chunk.to_vec()));
             }
             let row = sqlx::query_scalar::<_, Vec<u8>>(
@@ -249,7 +252,10 @@ async fn step(pool: &SqlitePool) -> Result<bool> {
             .bind(n as i64)
             .fetch_one(&db);
             let chunk = runtime.block_on(row)?;
-            ensure!(crate::health::available(0, chunk.len() as u64 * 18 + 65536)?);
+            ensure!(crate::health::available(
+                0,
+                chunk.len() as u64 * 18 + 65536
+            )?);
             open(&key, &format!("chunk:{name}:{n}"), &chunk)
         };
         encode(&name, &key, count, &hash, load, |n, pgn| {

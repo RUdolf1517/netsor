@@ -53,6 +53,7 @@ pub enum Operation {
     InboxStatus,
     CleanupRetry,
     Metrics,
+    Alarm,
 }
 
 #[derive(Deserialize)]

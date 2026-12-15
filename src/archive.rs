@@ -339,6 +339,13 @@ pub async fn handle(
             }
             q.execute(db).await?;
         }
+        "alarm" => {
+            let status = crate::health::report(db).await?;
+            let attention = status["pressure"] == true
+                || status["stalled"] == true
+                || status["codec"] == false;
+            return Ok(json!({"attention":attention}));
+        }
         "metrics" => return crate::health::report(db).await,
         "check" | "save" | "deleted" => return crate::storage::handle(db, op, &r, reader).await,
         _ => return crate::jobs::handle(db, op, &r).await,

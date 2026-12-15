@@ -14,7 +14,7 @@ from aiogram.exceptions import (
 )
 from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup
 
-from . import inbox
+from . import health, inbox
 from .i18n import select, tr
 from .ipc import rpc
 from .menu import command, date, group, menu
@@ -294,7 +294,9 @@ async def main():
         me = await bot.get_me()
         if os.environ.get("NETSOR_MANAGED") == "1":
             Path("/var/lib/netsor-control/inbox/online").mkdir(exist_ok=True)
-        await asyncio.gather(poll(bot, owner), deliver(bot, owner, me.username))
+        await asyncio.gather(
+            poll(bot, owner), deliver(bot, owner, me.username), health.monitor(bot, owner)
+        )
 
 
 if __name__ == "__main__":

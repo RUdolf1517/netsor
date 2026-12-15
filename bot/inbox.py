@@ -6,7 +6,7 @@ import logging
 from aiogram.exceptions import TelegramRetryAfter
 from aiogram.types import Update
 
-from .ipc import rpc
+from .ipc import StoragePressure, rpc
 from .scheduler import consume
 
 
@@ -77,7 +77,7 @@ async def run(bot, owner, allowed, handle, has_media):
             if control:
                 logging.warning("Control outcome uncertain; inspect /inbox")
                 return
-            if isinstance(error, TelegramRetryAfter):
+            if isinstance(error, TelegramRetryAfter | StoragePressure):
                 raise
             message = update.business_message or update.edited_business_message or msg
             barrier = bool(
