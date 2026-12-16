@@ -6,6 +6,10 @@ pub async fn allowed(db: &SqlitePool, uid: i64, op: &str) -> Result<bool, sqlx::
         op,
         "list"
             | "erase"
+            | "erase_mine"
+            | "chat_days"
+            | "mark"
+            | "search"
             | "restore"
             | "grant"
             | "audit"

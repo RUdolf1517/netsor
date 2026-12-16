@@ -43,7 +43,7 @@ pub async fn pin(db: &SqlitePool, uid: i64, owner: i64, op: &str, input: &Value)
     ensure!(code.len() == 6 && code.bytes().all(|n| n.is_ascii_digit()));
     let context = format!("netsor:pin:{uid}");
     let event = if op == "pin_set" {
-        let eligible:bool=query_scalar("SELECT EXISTS(SELECT 1 FROM grants WHERE uid=? UNION ALL SELECT 1 FROM admins WHERE uid=?)")
+        let eligible:bool=query_scalar("SELECT EXISTS(SELECT 1 FROM readers WHERE uid=? UNION ALL SELECT 1 FROM admins WHERE uid=?)")
             .bind(uid).bind(uid).fetch_one(db).await?;
         if row.is_some() || !(uid == owner || eligible) {
             return Ok(json!({"error":"denied"}));

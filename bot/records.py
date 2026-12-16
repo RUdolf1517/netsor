@@ -1,4 +1,6 @@
 import base64
+import difflib
+import html
 import io
 import json
 import shutil
@@ -149,13 +151,13 @@ async def capture(bot, owner, m, edited, revision):
         raise ValueError("size")
     with tempfile.TemporaryFile() as buf:
         with zipfile.ZipFile(buf, "w") as z:
-            metadata(z, m, cfg["markdown_threshold"])
             if file:
-                with z.open("media", "w") as out:
+                with z.open(zipfile.ZipInfo("media"), "w") as out:
                     sink = LimitedWriter(out)
                     await bot.download(file, destination=sink, seek=False, timeout=180)
                     if file.file_size is not None and sink.size != file.file_size:
                         raise OSError("incomplete Telegram download")
+            metadata(z, m, cfg["markdown_threshold"])
         size = buf.tell()
         buf.seek(0)
         await rpc(
@@ -165,9 +167,15 @@ async def capture(bot, owner, m, edited, revision):
             mid=m.message_id,
             revision=revision,
             edited=edited,
+            album=m.media_group_id,
             media=file is not None,
             size=size,
             upload=buf,
+            index="\n".join(
+                filter(None, (m.text or m.caption, getattr(file, "file_name", None)))
+            )
+            if cfg.get("search")
+            else None,
         )
 
 
@@ -254,56 +262,125 @@ def board(pgn):
     return cairosvg.svg2png(bytestring=chess.svg.board(pos, size=320).encode())
 
 
-async def export_dialog(bot, uid, chat):
+def transcript(items, fmt):
+    previous = {}
+    result = []
+    # Sort album items by Telegram message ID and preserve revision order.
+    items.sort(key=lambda m: (m["date"], m["message"]))
+    for m in items:
+        mid = m["message"]
+        text = m["text"]
+        if mid in previous and previous[mid] != text:
+            m["diff"] = "\n".join(
+                difflib.unified_diff(
+                    previous[mid].splitlines(),
+                    text.splitlines(),
+                    fromfile="before",
+                    tofile="after",
+                    lineterm="",
+                )
+            )
+        previous[mid] = text
+        if fmt == "json":
+            continue
+        title = f"{m['edited'] or m['date']} · {m['name']} ({m['author']}) · #{mid}"
+        if m["group"]:
+            title += f" · Album {m['group']}"
+        if fmt == "html":
+            result.append(
+                f"<article><h2>{html.escape(title)}</h2><pre>{html.escape(text)}</pre>"
+            )
+            if "diff" in m:
+                result.append(f"<pre>{html.escape(m['diff'])}</pre>")
+            if "attachment" in m:
+                result.append(
+                    f'<a download href="{html.escape(m["attachment"])}">Download</a>'
+                )
+            result.append("</article>")
+        else:
+            result.append(f"## {title}\n\n{text}")
+            if "diff" in m:
+                result.append("~~~diff\n" + m["diff"] + "\n~~~")
+            if "attachment" in m:
+                result.append(f"[{m['kind']}]({m['attachment']})")
+    if fmt == "json":
+        return json.dumps(items, ensure_ascii=False, indent=2).encode()
+    if fmt == "html":
+        result.insert(
+            0,
+            """<!doctype html><meta charset=utf-8><meta http-equiv=Content-Security-Policy content="default-src 'none'"><title>NETSOR</title>""",
+        )
+    return "\n\n".join(result).encode()
+
+
+async def export_dialog(
+    bot, uid, chat, fmt="md", start=0, end=2**63 - 1, scope="dialog", reference=""
+):
+    if fmt not in {"html", "md", "json"} or start >= end:
+        raise ValueError
+    items = []
+    ids = []
+    used = 0
     cursor = 0
-    body = io.BytesIO()
+
     out = io.BytesIO()
     media = False
     limit = 49_000_000
     with zipfile.ZipFile(out, "w") as archive:
         while True:
             with tempfile.TemporaryFile() as tmp:
-                row = await rpc(uid, "dialog", chat=chat, after=cursor, download=tmp)
+                row = await rpc(
+                    uid,
+                    "dialog",
+                    chat=chat,
+                    after=cursor,
+                    scope=scope,
+                    reference=reference,
+                    download=tmp,
+                    start=start,
+                    end=end,
+                )
                 if "size" not in row:
                     break
                 cursor = row["after"]
                 with zipfile.ZipFile(tmp) as z:
                     m = json.loads(z.read("metadata.json"))
-                    body.write(
-                        f"## {m['edited'] or m['date']} · {m['name']} ({m['author']}) · #{m['message']}\n\n{m['text']}\n\n".encode()
-                    )
+                    items.append(m)
+                    if "id" in row:
+                        ids.append(row["id"])
+                    used += z.getinfo("metadata.json").file_size
                     if "media" in z.namelist():
                         media = True
                         suffix = Path(m["filename"] or "").suffix
                         if not suffix[1:].isalnum() or len(suffix) > 12:
                             suffix = ".bin"
                         name = f"media/{cursor}{suffix}"
-                        body.write(f"[{m['kind']}]({name})\n\n".encode())
-                        if (
-                            out.tell() + body.tell() + z.getinfo("media").file_size
-                            > limit
-                        ):
+                        m["attachment"] = name
+                        if out.tell() + used + z.getinfo("media").file_size > limit:
                             raise OverflowError
                         with z.open("media") as src, archive.open(name, "w") as dst:
                             shutil.copyfileobj(src, dst, 65536)
-                if out.tell() + body.tell() > limit:
+                if out.tell() + used > limit:
                     raise OverflowError
         if not cursor:
             return await bot.send_message(
                 uid,
                 tr(
-                    "В режиме полного диалога ещё нет сообщений.",
-                    "No messages captured in full dialog mode yet.",
+                    "В выбранном диапазоне нет доступных сообщений.",
+                    "No available messages in the selected range.",
                 ),
             )
+        body = transcript(items, fmt)
         if media:
-            archive.writestr("dialog.md", body.getvalue())
-    raw = (out if media else body).getvalue()
+            archive.writestr("dialog." + fmt, body)
+    raw = out.getvalue() if media else body
     if len(raw) > limit:
         raise OverflowError
+    if ids:
+        await rpc(uid, "dialog", chat=chat, verify=ids)
     await rpc(uid, "interactive")
     await bot.send_document(
         uid,
-        BufferedInputFile(raw, filename=f"dialog-{chat}." + ("zip" if media else "md")),
+        BufferedInputFile(raw, filename=f"{scope}-{chat}." + ("zip" if media else fmt)),
         protect_content=True,
     )

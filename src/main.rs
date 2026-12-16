@@ -1,4 +1,6 @@
 mod archive;
+mod blocks;
+mod catalog;
 mod crypto;
 mod health;
 mod inbox;
@@ -6,6 +8,7 @@ mod jobs;
 mod permissions;
 mod protocol;
 mod recovery;
+mod rotation;
 mod security;
 mod storage;
 use serde::Deserialize;
@@ -46,7 +49,9 @@ async fn execute(pool: &SqlitePool, owner: u64, line: &str) -> Result<Value, sql
             return Ok(json!({"error":"denied"}));
         }
         let valid = match name.as_str() {
-            "graphics" | "deletions" | "dialog" | "media" => matches!(v, 0 | 1),
+            "graphics" | "deletions" | "dialog" | "media" | "opt_in" | "search" => {
+                matches!(v, 0 | 1)
+            }
             "retention_days" => (1..=3650).contains(&v),
             "markdown_threshold" => (1..=100000).contains(&v),
             _ => false,
@@ -60,23 +65,34 @@ async fn execute(pool: &SqlitePool, owner: u64, line: &str) -> Result<Value, sql
             .execute(pool)
             .await?;
     }
+    let (opt_in, search): (bool, bool) = sqlx::query_as("SELECT opt_in,search FROM settings")
+        .fetch_one(pool)
+        .await?;
     let (graphics,dialog,deletions,media,retention_days,markdown_threshold):(bool,bool,bool,bool,i64,i64)=sqlx::query_as("SELECT graphics,dialog,deletions,media,retention_days,markdown_threshold FROM settings WHERE id=1").fetch_one(pool).await?;
     Ok(
-        json!({ "graphics":graphics,"dialog":dialog,"deletions":deletions,"media":media,"retention_days":retention_days,"markdown_threshold":markdown_threshold }),
+        json!({"opt_in":opt_in,"search":search, "graphics":graphics,"dialog":dialog,"deletions":deletions,"media":media,"retention_days":retention_days,"markdown_threshold":markdown_threshold }),
     )
 }
 
 async fn serve(mut stream: UnixStream, pool: SqlitePool, owner: u64) -> std::io::Result<()> {
     let mut line = String::new();
     let mut reader = BufReader::new(&mut stream);
-    (&mut reader).take(66_000_000).read_line(&mut line).await?;
+    timeout(
+        Duration::from_secs(30),
+        (&mut reader).take(66_000_000).read_line(&mut line),
+    )
+    .await??;
     let mut output = None;
     if !line.ends_with('\n') {
         return Ok(());
     }
+    let mut restore_actor = None;
     let result = match protocol::parse(&line) {
         Ok(Some(request)) => {
             let op = request.op;
+            if matches!(op, protocol::Operation::Restore) {
+                restore_actor = request.body["user_id"].as_i64();
+            }
             let response =
                 archive::handle(&pool, owner as i64, request.body, &mut reader, &mut output)
                     .await
@@ -89,6 +105,19 @@ async fn serve(mut stream: UnixStream, pool: SqlitePool, owner: u64) -> std::io:
             .unwrap_or_else(|_| json!({"error":"storage"})),
         Err(code) => json!({"error":code,"supported":protocol::VERSION}),
     };
+    if let Some(uid) = restore_actor {
+        let action = if result.get("error").is_some() {
+            "restore_failed"
+        } else {
+            "restore_ready"
+        };
+        sqlx::query("INSERT INTO audit_events(actor,action) VALUES(?,?)")
+            .bind(uid)
+            .bind(action)
+            .execute(&pool)
+            .await
+            .map_err(std::io::Error::other)?;
+    }
     stream.write_all(format!("{result}\n").as_bytes()).await?;
     if let Some(mut file) = output {
         use std::io::{Read, Seek};
@@ -112,6 +141,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("invalid owner".into());
     }
     if env::args().nth(1).as_deref() == Some("recovery") {
+        if env::args().nth(2).as_deref() == Some("rotate") {
+            let args: Vec<_> = env::args().collect();
+            if args.len() != 6 {
+                return Err("use netsor-recovery rotate".into());
+            }
+            rotation::rotate(owner, args[3].as_ref(), args[4].as_ref(), &args[5]).await?;
+            return Ok(());
+        }
         recovery::run(owner)?;
         return Ok(());
     }
@@ -132,6 +169,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         SqliteConnectOptions::new()
             .filename(env::var("NETSOR_DATABASE_PATH")?)
             .create_if_missing(true)
+            .busy_timeout(Duration::from_secs(15))
             .foreign_keys(true)
             .journal_mode(SqliteJournalMode::Wal),
     )
@@ -165,15 +203,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
  .bind(env::var("NETSOR_MARKDOWN_THRESHOLD").unwrap_or("2000".into()).parse::<i64>()?).execute(&pool).await?;
     crypto::init(&pool, owner).await?;
     if crypto::master().is_ok() {
-        tokio::spawn(crypto::worker(pool.clone()));
+        let workers = env::var("NETSOR_WORKERS")
+            .unwrap_or("1".into())
+            .parse::<usize>()?;
+        if !(1..=4).contains(&workers) {
+            return Err("NETSOR_WORKERS must be 1..4".into());
+        }
+        crypto::Profile::configured()?;
+        sqlx::query("UPDATE entries SET encoding=0 WHERE encoding=1")
+            .execute(&pool)
+            .await?;
+        for _ in 0..workers {
+            tokio::spawn(crypto::worker(pool.clone()));
+        }
     }
+    let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(16));
     loop {
+        let permit = slots.clone().acquire_owned().await?;
         let (stream, _) = listener.accept().await?;
         if stream.peer_cred()?.uid() == meta.uid() {
-            tokio::spawn(timeout(
-                Duration::from_secs(10800),
-                serve(stream, pool.clone(), owner),
-            ));
+            let db = pool.clone();
+            tokio::spawn(async move {
+                let _permit = permit;
+                let _ = timeout(Duration::from_secs(10800), serve(stream, db, owner)).await;
+            });
         }
     }
 }

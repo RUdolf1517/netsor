@@ -1,0 +1,7 @@
+#!/bin/bash
+set -euo pipefail
+dir=$(cd "$(dirname "$0")/.." && pwd)
+export PYTHONPATH="$dir"
+export NETSOR_ENGINE="${NETSOR_ENGINE:-$dir/target/release/netsor-engine}"
+export NETSOR_SHACHOFEN_BIN="${NETSOR_SHACHOFEN_BIN:-$dir/target/shachofen/release/shachofen}"
+exec "$dir/.venv/bin/python" -B -P -m bot.recovery "$@"

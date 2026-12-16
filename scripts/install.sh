@@ -58,9 +58,10 @@ if [[ $mode == docker ]]; then
     chmod 440 "$key"
 fi
 grep -E '^NETSOR_(OWNER_ID|BOT_TOKEN|BOT_API_URL)=' .env > /etc/netsor/bot.env
-grep -E '^NETSOR_(OWNER_ID|RETENTION_DAYS|MARKDOWN_THRESHOLD)=' .env > /etc/netsor/engine.env
+grep -E '^NETSOR_(OWNER_ID|RETENTION_DAYS|MARKDOWN_THRESHOLD|COMPRESS|ECC|WORKERS|DEDUP|QUOTA_MIB|MIN_FREE_MIB|SCRATCH_FREE_MIB|BACKUP_QUOTA_MIB)=' .env > /etc/netsor/engine.env
 cat >> /etc/netsor/engine.env <<'ENV'
 NETSOR_DATABASE_PATH=/var/lib/netsor/archive.db
+NETSOR_BACKUP_MARKER=/var/lib/netsor/backup-state/netsor-verified.timestamp
 NETSOR_SHACHOFEN_BIN=/opt/netsor/current/bin/shachofen
 NETSOR_RUNTIME_DIR=/run/netsor
 ENV
@@ -82,4 +83,5 @@ printf '%s\n' "$release" > "$state/current"
 : > "$state/result"
 systemctl daemon-reload
 systemctl enable --now netsor-control.path "${units[@]}"
+scripts/install-backups.sh
 echo "Installed $release. Check /server or sudo netsorctl status."

@@ -84,7 +84,23 @@ pub async fn init(pool: &SqlitePool, owner: u64) -> Result<()> {
     MASTER.set(key).ok();
     Ok(())
 }
-fn convert(key: &[u8], data: &[u8], encode: bool) -> Result<Vec<u8>> {
+#[derive(Clone, Copy, Default)]
+pub struct Profile {
+    pub ecc: u8,
+    pub compressed: bool,
+}
+impl Profile {
+    pub fn configured() -> Result<Self> {
+        let ecc = env::var("NETSOR_ECC").unwrap_or("0".into()).parse()?;
+        let compress = env::var("NETSOR_COMPRESS").unwrap_or("0".into());
+        ensure!(ecc <= 8 && matches!(compress.as_str(), "0" | "1"));
+        Ok(Self {
+            ecc,
+            compressed: compress == "1",
+        })
+    }
+}
+fn convert(key: &[u8], data: &[u8], profile: Option<Profile>) -> Result<Vec<u8>> {
     let dir = tempfile::Builder::new()
         .prefix("codec-")
         .tempdir_in(env::var("NETSOR_RUNTIME_DIR")?)?;
@@ -98,10 +114,17 @@ fn convert(key: &[u8], data: &[u8], encode: bool) -> Result<Vec<u8>> {
         .env("PATH", "/usr/bin:/bin")
         .args(["-k", "5", "600"])
         .arg(env::var("NETSOR_SHACHOFEN_BIN")?)
-        .arg(if encode { "encode" } else { "decode" })
+        .arg(if profile.is_some() {
+            "encode"
+        } else {
+            "decode"
+        })
         .args(["--format", "v2", "--key-file", "key"]);
-    if encode {
-        cmd.args(["--ecc", "0"]);
+    if let Some(profile) = profile {
+        cmd.arg("--ecc").arg(profile.ecc.to_string());
+        if profile.compressed {
+            cmd.arg("--compress");
+        }
     }
     ensure!(
         cmd.args(["in", "out"])
@@ -128,11 +151,30 @@ pub async fn receive(
     use tokio::io::AsyncReadExt;
     ensure!((1..=46 * 1024 * 1024).contains(&size));
     let mut sha = Sha256::new();
-    let count = size.div_ceil(PART);
+    let part = if Profile::configured()?.ecc == 0 {
+        PART
+    } else {
+        PART / 2
+    };
+    let count = size.div_ceil(part);
+    let shared: Option<i64> = if env::var("NETSOR_DEDUP").as_deref() == Ok("1") {
+        sqlx::query_scalar("SELECT chat FROM entries WHERE id=? AND media")
+            .bind(id)
+            .fetch_optional(&mut **tx)
+            .await?
+    } else {
+        None
+    };
     for n in 0..count {
-        let mut buf = Zeroizing::new(vec![0; PART.min(size - n * PART)]);
+        let mut buf = Zeroizing::new(vec![0; part.min(size - n * part)]);
         input.read_exact(&mut buf).await?;
         sha.update(&*buf);
+        if let Some(chat) = shared
+            && buf.len() >= 65536
+        {
+            crate::blocks::store(tx, id, n as i64, chat, &buf).await?;
+            continue;
+        }
         let chunk = seal(key, &format!("chunk:{id}:{n}"), &buf)?;
         sqlx::query("INSERT INTO chunks VALUES(?,?,?)")
             .bind(id)
@@ -156,6 +198,7 @@ fn encode(
     key: &[u8],
     count: usize,
     hash: &str,
+    profile: Profile,
     mut load: impl FnMut(usize) -> Result<Zeroizing<Vec<u8>>>,
     mut store: impl FnMut(usize, Vec<u8>) -> Result<()>,
 ) -> Result<()> {
@@ -165,8 +208,8 @@ fn encode(
         sha.update(&*data);
         let mut input = format!("NETSOR1 {id} {n} {count} {hash}\n").into_bytes();
         input.extend_from_slice(&data);
-        let pgn = convert(key, &input, true)?;
-        ensure!(convert(key, &pgn, false)? == input);
+        let pgn = convert(key, &input, Some(profile))?;
+        ensure!(convert(key, &pgn, None)? == input);
         store(n, pgn)?;
     }
     ensure!(hash == hex::encode(sha.finalize()));
@@ -182,7 +225,7 @@ pub fn decode(
     let mut sha = Sha256::new();
     let mut hash = String::new();
     for n in 0..count {
-        let plain = convert(key, &load(n)?, false)?;
+        let plain = convert(key, &load(n)?, None)?;
         let end = plain
             .iter()
             .position(|b| *b == 10)
@@ -205,16 +248,37 @@ async fn step(pool: &SqlitePool) -> Result<bool> {
     sqlx::query("DELETE FROM inbox WHERE state<>'pending' AND created<=unixepoch()-172800")
         .execute(pool)
         .await?;
-    sqlx::query("DELETE FROM audit_events WHERE created<=unixepoch()-86400*(SELECT retention_days FROM settings)").execute(pool).await?;
-    sqlx::query("DELETE FROM entries WHERE (dialog=0 AND deleted_at IS NULL AND created<=unixepoch()-86400) OR created<=unixepoch()-86400*(SELECT retention_days FROM settings)").execute(pool).await?;
-    let Some((id,wrapped,pending))=sqlx::query_as::<_,(String,Vec<u8>,Vec<u8>)>("SELECT id,wrapped,pending FROM entries WHERE pending IS NOT NULL AND deleted_at IS NOT NULL AND retry<=unixepoch() ORDER BY rowid LIMIT 1").fetch_optional(pool).await? else{return Ok(false)};
-    sqlx::query("UPDATE entries SET retry=unixepoch()+min(3600,10*(1<<min(9,failures))),failures=failures+1 WHERE id=?").bind(&id).execute(pool).await?;
-    // Pending entries cannot be delivered or restored. Discard any interrupted attempt.
-    sqlx::query("DELETE FROM parts WHERE entry=?")
-        .bind(&id)
+    sqlx::query("DELETE FROM grants WHERE expires<=unixepoch()")
         .execute(pool)
         .await?;
-    let name = id.clone();
+    sqlx::query("DELETE FROM audit_events WHERE created<=unixepoch()-86400*(SELECT retention_days FROM settings)").execute(pool).await?;
+    sqlx::query("DELETE FROM entries WHERE (dialog=0 AND deleted_at IS NULL AND created<=unixepoch()-86400) OR created<=unixepoch()-86400*coalesce((SELECT days FROM sources WHERE chat=entries.chat),(SELECT retention_days FROM settings))").execute(pool).await?;
+    type Job = (String, Vec<u8>, Vec<u8>, u8, bool);
+    let Some((id,wrapped,pending,ecc,compressed))=sqlx::query_as::<_,Job>(
+        "UPDATE entries SET encoding=1,retry=unixepoch()+min(3600,10*(1<<min(9,failures))),failures=failures+1
+         WHERE rowid=(SELECT rowid FROM entries WHERE encoding=0 AND pending IS NOT NULL AND deleted_at IS NOT NULL
+         AND retry<=unixepoch() ORDER BY rowid LIMIT 1) RETURNING id,wrapped,pending,ecc,compressed")
+        .fetch_optional(pool).await? else{return Ok(false)};
+    let result = process_job(pool, &id, wrapped, pending, Profile { ecc, compressed }).await;
+    sqlx::query("UPDATE entries SET encoding=0 WHERE id=?")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    result
+}
+async fn process_job(
+    pool: &SqlitePool,
+    id: &str,
+    wrapped: Vec<u8>,
+    pending: Vec<u8>,
+    profile: Profile,
+) -> Result<bool> {
+    // Pending entries cannot be delivered or restored. Discard any interrupted attempt.
+    sqlx::query("DELETE FROM parts WHERE entry=?")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    let name = id.to_owned();
     let db = pool.clone();
     tokio::task::spawn_blocking(move || {
         let key = open(master()?, &name, &wrapped)?;
@@ -245,20 +309,14 @@ async fn step(pool: &SqlitePool) -> Result<bool> {
                 )?);
                 return Ok(Zeroizing::new(chunk.to_vec()));
             }
-            let row = sqlx::query_scalar::<_, Vec<u8>>(
-                "SELECT payload FROM chunks WHERE entry=? AND n=?",
-            )
-            .bind(&name)
-            .bind(n as i64)
-            .fetch_one(&db);
-            let chunk = runtime.block_on(row)?;
+            let chunk = runtime.block_on(crate::blocks::load(&db, &name, &key, n))?;
             ensure!(crate::health::available(
                 0,
                 chunk.len() as u64 * 18 + 65536
             )?);
-            open(&key, &format!("chunk:{name}:{n}"), &chunk)
+            Ok(chunk)
         };
-        encode(&name, &key, count, &hash, load, |n, pgn| {
+        encode(&name, &key, count, &hash, profile, load, |n, pgn| {
             ensure!(crate::health::available(pgn.len() as u64 * 2 + 65536, 0)?);
             let insert = sqlx::query("INSERT INTO parts(entry,n,pgn) VALUES(?,?,?)")
                 .bind(&name)
@@ -272,25 +330,25 @@ async fn step(pool: &SqlitePool) -> Result<bool> {
     .await??;
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query("UPDATE entries SET pending=NULL,failures=0 WHERE id=?")
-        .bind(&id)
+        .bind(id)
         .execute(&mut *tx)
         .await?;
     if sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM over_quota WHERE chat=(SELECT chat FROM entries WHERE id=?))",
     )
-    .bind(&id)
+    .bind(id)
     .fetch_one(&mut *tx)
     .await?
     {
         tx.rollback().await?;
         sqlx::query("DELETE FROM parts WHERE entry=?")
-            .bind(&id)
+            .bind(id)
             .execute(pool)
             .await?;
         sqlx::query(
             "UPDATE entries SET retry=unixepoch()+3600,failures=max(2,failures) WHERE id=?",
         )
-        .bind(&id)
+        .bind(id)
         .execute(pool)
         .await?;
     } else {
@@ -314,6 +372,23 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires pinned CLI"]
+    fn compressed_ecc_roundtrip() {
+        let key = random::<32>();
+        let body = b"unicode test ".repeat(600);
+        let pgn = convert(
+            &key,
+            &body,
+            Some(Profile {
+                ecc: 1,
+                compressed: true,
+            }),
+        )
+        .unwrap();
+        assert_eq!(convert(&key, &pgn, None).unwrap(), body);
+    }
+
+    #[test]
     fn wrong_key_and_record_id_are_rejected() {
         let a = random::<32>();
         let sealed = seal(&a, "record", b"data").unwrap();
@@ -330,11 +405,19 @@ mod tests {
         let mut parts = vec![];
         let hash = hex::encode(Sha256::digest(input));
         let load = |n| Ok(Zeroizing::new(input.chunks(PART).nth(n).unwrap().to_vec()));
-        encode("test", &key, 3, &hash, load, |n, part| {
-            assert_eq!(n, parts.len());
-            parts.push(part);
-            Ok(())
-        })
+        encode(
+            "test",
+            &key,
+            3,
+            &hash,
+            Profile::default(),
+            load,
+            |n, part| {
+                assert_eq!(n, parts.len());
+                parts.push(part);
+                Ok(())
+            },
+        )
         .unwrap();
         assert_eq!(parts.len(), 3);
         let read = |key: &[u8], parts: &[Vec<u8>]| {

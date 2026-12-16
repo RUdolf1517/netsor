@@ -1,0 +1,24 @@
+[Unit]
+RequiresMountsFor=/var/backups/netsor-daily
+Description=Verify and rotate NETSOR backups
+After=netsor-engine.service
+
+[Service]
+Type=oneshot
+User=netsor
+Group=netsor
+WorkingDirectory=/opt/netsor/current
+EnvironmentFile=/etc/netsor/engine.env
+LoadCredential=master:/etc/netsor/master.key
+Environment=NETSOR_MASTER_KEY_FILE=%d/master
+Environment=NETSOR_ENGINE=/opt/netsor/current/bin/netsor-engine
+ExecStart=/opt/netsor/current/.venv/bin/python -B -m bot.recovery backup /var/lib/netsor/archive.db /var/backups/netsor-daily --keep 7
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateNetwork=yes
+ProtectHome=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/backups/netsor-daily /var/lib/netsor/backup-state
+Nice=10

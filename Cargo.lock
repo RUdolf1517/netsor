@@ -749,13 +749,14 @@ dependencies = [
 
 [[package]]
 name = "netsor-engine"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 dependencies = [
  "aes-gcm",
  "anyhow",
  "argon2",
  "base64",
  "hex",
+ "hmac",
  "rand",
  "rustix",
  "serde",

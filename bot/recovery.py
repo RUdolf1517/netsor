@@ -1,6 +1,7 @@
 """Offline verified snapshots and local export. No Telegram credentials required."""
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -21,7 +22,9 @@ CODEC = "f666d2b46e13423077bd0984588ebbc6ca177dff"
 def engine(action, data, *args, output=subprocess.PIPE):
     return subprocess.run(
         [os.getenv("NETSOR_ENGINE", "netsor-engine"), "recovery", action, *args],
-        input=data, stdout=output, check=True,
+        input=data,
+        stdout=output,
+        check=True,
     ).stdout
 
 
@@ -104,18 +107,37 @@ def backup(source, root, keep):
             db.execute("PRAGMA journal_mode=DELETE").fetchone()
             owner, verifier = db.execute("SELECT owner,verifier FROM config").fetchone()
             records = {}
-            for key, wrapped in db.execute("SELECT id,wrapped FROM entries WHERE pending IS NULL"):
+            modern = "codec" in {r[1] for r in db.execute("PRAGMA table_info(entries)")}
+            sql = (
+                "SELECT id,wrapped,codec,format,ecc,compressed FROM entries WHERE pending IS NULL"
+                if modern
+                else "SELECT id,wrapped,NULL,2,0,0 FROM entries WHERE pending IS NULL"
+            )
+            for key, wrapped, codec, version, ecc, compressed in db.execute(sql):
                 if not re.fullmatch("[0-9a-f]{24}", key):
                     raise ValueError("invalid entry ID")
                 hashes = []
-                for n, pgn in db.execute("SELECT n,pgn FROM parts WHERE entry=? ORDER BY n", (key,)):
+                for n, pgn in db.execute(
+                    "SELECT n,pgn FROM parts WHERE entry=? ORDER BY n", (key,)
+                ):
                     if n != len(hashes):
                         raise ValueError(f"{key} missing part {len(hashes) + 1}")
                     hashes.append(hashlib.sha256(pgn).hexdigest())
                 if not hashes:
                     raise ValueError(f"{key} has no parts")
-                records[key] = dict(id=key, wrapped=wrapped.hex(), count=len(hashes), hashes=hashes)
-        body = dict(version=1, owner=owner, codec=CODEC, records=records, sha256=digest(path))
+                records[key] = dict(
+                    id=key,
+                    wrapped=wrapped.hex(),
+                    count=len(hashes),
+                    hashes=hashes,
+                    codec=codec or CODEC,
+                    format=version,
+                    ecc=ecc,
+                    compressed=bool(compressed),
+                )
+        body = dict(
+            version=1, owner=owner, codec=CODEC, records=records, sha256=digest(path)
+        )
         sealed = engine("seal", json.dumps(body).encode(), verifier.hex())
         backup_space(root, len(sealed))
         (folder / "manifest.enc").write_bytes(sealed)
@@ -123,6 +145,11 @@ def backup(source, root, keep):
         for file in (path, folder / "manifest.enc"):
             with file.open("rb") as f:
                 os.fsync(f.fileno())
+        fd = os.open(folder, os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
         folder.rename(final)
     fd = os.open(root, os.O_DIRECTORY)
     try:
@@ -132,7 +159,9 @@ def backup(source, root, keep):
     mark_verified()
     owned = []
     for old in root.glob("snapshot-*"):
-        if old.is_symlink() or not re.fullmatch(r"snapshot-\d{8}T\d{12}-[a-f0-9]{8}", old.name):
+        if old.is_symlink() or not re.fullmatch(
+            r"snapshot-\d{8}T\d{12}-[a-f0-9]{8}", old.name
+        ):
             continue
         if not (old / "manifest.enc").is_file():
             continue
@@ -150,14 +179,16 @@ def backup(source, root, keep):
 def restore(folder, key, output, parts=None):
     info = manifest(folder) if parts else verify(folder)
     record = info["records"][key]
-    if info["codec"] != CODEC:
+    if record.get("format", 2) != 2 or record.get("codec", info["codec"]) != CODEC:
         raise ValueError("use the saved codec release")
     with tempfile.TemporaryDirectory() as tmp:
         directory = parts or Path(tmp)
         if not parts:
             with readonly(folder / "archive.db") as db:
-                for n, data in db.execute("SELECT n,pgn FROM parts WHERE entry=?", (key,)):
-                    (directory / f"{key}-{n+1}.pgn").write_bytes(data)
+                for n, data in db.execute(
+                    "SELECT n,pgn FROM parts WHERE entry=?", (key,)
+                ):
+                    (directory / f"{key}-{n + 1}.pgn").write_bytes(data)
         for n, expected in enumerate(record["hashes"], 1):
             path = directory / f"{key}-{n}.pgn"
             if not path.is_file():
@@ -170,6 +201,42 @@ def restore(folder, key, output, parts=None):
             os.link(f.name, output)
 
 
+def rotate(folder, destination, new_key):
+    """Resume a verified offline key change without mutating the source."""
+    info = verify(folder)
+    destination.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if destination.is_symlink() or destination.stat().st_mode & 0o077:
+        raise ValueError("private output directory required")
+    if new_key.stat().st_mode & 0o077 or new_key.resolve().is_relative_to(
+        destination.resolve()
+    ):
+        raise ValueError("keep the new key private and separate")
+    with (destination / "rotation.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        work = destination / "rotation.partial"
+        output = destination / "archive.db"
+        marker = destination / "source.sha256"
+        if output.exists():
+            raise FileExistsError(output)
+        if work.exists():
+            if marker.read_text() != info["sha256"]:
+                raise ValueError("wrong source snapshot")
+        else:
+            marker.write_text(info["sha256"])
+            with tempfile.NamedTemporaryFile(dir=destination) as tmp:
+                with (folder / "archive.db").open("rb") as src:
+                    shutil.copyfileobj(src, tmp)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                if digest(Path(tmp.name)) != info["sha256"]:
+                    raise ValueError("source changed")
+                os.link(tmp.name, work)
+        engine("rotate", b"", work, new_key, info["sha256"])
+        verify(folder)
+        work.rename(output)
+        return output
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -177,17 +244,29 @@ def main():
     save = commands.add_parser("backup")
     save.add_argument("source", type=Path)
     save.add_argument("--keep", type=int, default=7)
-    for command in [save, commands.add_parser("verify"), commands.add_parser("restore")]:
+    for command in [
+        save,
+        commands.add_parser("verify"),
+        commands.add_parser("restore"),
+    ]:
         command.add_argument("folder", type=Path)
     command.add_argument("entry")
     command.add_argument("output", type=Path)
     command.add_argument("--parts", type=Path)
+    rotation = commands.add_parser("rotate")
+    rotation.add_argument("folder", type=Path)
+    rotation.add_argument("destination", type=Path)
+    rotation.add_argument("new_key", type=Path)
     args = parser.parse_args()
-    if args.action == "backup":
+    if args.action == "rotate":
+        print(rotate(args.folder, args.destination, args.new_key))
+    elif args.action == "backup":
         print(backup(args.source, args.folder, args.keep))
     elif args.action == "verify":
         info = verify(args.folder)
-        print(f"Verified {len(info['records'])} completed records, codec {info['codec']}")
+        print(
+            f"Verified {len(info['records'])} completed records, codec {info['codec']}"
+        )
     else:
         restore(args.folder, args.entry, args.output, args.parts)
 

@@ -1,0 +1,11 @@
+[Unit]
+RequiresMountsFor=/var/backups/netsor-daily
+Description=Verify and rotate NETSOR backups in Docker
+After=docker.service netsor-docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/opt/netsor/current/compose.env
+ExecStart=/usr/bin/docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user ${APP_UID}:${APP_GID} --env-file /etc/netsor/engine.env -e NETSOR_MASTER_KEY_FILE=/run/key -v /etc/netsor/master.key:/run/key:ro -v /var/lib/netsor:/var/lib/netsor:ro -v /var/lib/netsor/backup-state:/var/lib/netsor/backup-state -v /var/backups/netsor-daily:/snapshots --tmpfs /tmp:mode=1777,nosuid,nodev netsor:${RELEASE} python -m bot.recovery backup /var/lib/netsor/archive.db /snapshots --keep 7
+Nice=10

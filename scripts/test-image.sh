@@ -18,7 +18,7 @@ async def smoke():
         key=Path(d)/"key"
         key.write_bytes(os.urandom(32))
         os.environ.update(NETSOR_RUNTIME_DIR=d,NETSOR_OWNER_ID="1",
-            NETSOR_MASTER_KEY_FILE=str(key),NETSOR_DATABASE_PATH=d+"/archive.db",
+            NETSOR_WORKERS="2",NETSOR_ECC="1",NETSOR_COMPRESS="1", NETSOR_MASTER_KEY_FILE=str(key),NETSOR_DATABASE_PATH=d+"/archive.db",
             NETSOR_SHACHOFEN_BIN="/usr/local/bin/shachofen")
         engine=await asyncio.create_subprocess_exec("netsor-engine")
         try:
@@ -37,6 +37,11 @@ async def smoke():
                 while (await rpc(1,"status"))["pending"]:
                     await asyncio.sleep(.25)
                 assert (await rpc(1,"restore",id=entry["id"]))["data"]==data
+                from bot import recovery
+                snapshot=recovery.backup(Path(d)/"archive.db",Path(d)/"snapshots",2)
+                assert recovery.verify(snapshot)["records"][entry["id"]]["ecc"]==1
+                recovery.restore(snapshot,entry["id"],Path(d)/"offline")
+                assert (Path(d)/"offline").read_bytes()==base64.b64decode(data)
                 print("Container PGN round trip passed")
         finally:
             if engine.returncode is None:

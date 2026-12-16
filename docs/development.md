@@ -91,3 +91,16 @@ The failover suite also tests an interrupted upload, a delete concurrent
 with a save, an uncertain delivery across restart, loss of a grant or
 expiry during decode, and restoring a pre-migration SQLite snapshot before
 reapplying migrations. Network and low-space cases use fault injection.
+
+### Alpha 4 smoke measurements
+
+Single runs on a shared VPS with networking disabled. RSS is the sampled sum
+across processes in KiB and can count shared pages more than once.
+
+| Docker memory limit | 100 inbox events | p95 | Inbox RSS | 1 MB media round trip | Media RSS |
+|---|---:|---:|---:|---:|---:|
+| 512m | 6.74 s | 5.02 s | 46,704 | 14.68 s | 95,328 |
+| 1g | 2.46 s | 1.43 s | 46,876 | 16.84 s | 93,652 |
+
+Run the resources workflow on an isolated runner for the 100,000-event and
+45 MB workloads. These short runs do not establish sustained capacity.

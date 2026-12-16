@@ -11,12 +11,25 @@ from .maintenance import panel
 from .records import export_dialog, restore
 
 _restores = {}
+_searches = {}
 
 
-async def send_restored(bot, uid, key, dialog=False):
+def search_query(uid, token):
+    current = _searches.get(uid)
+    if not current or current[0] != token:
+        raise PermissionError
+    return current[1]
+
+
+def forget_search(uid, token):
+    if _searches.get(uid, (None,))[0] == token:
+        _searches.pop(uid, None)
+
+
+async def send_restored(bot, uid, key, dialog=False, options=()):
     try:
         if dialog:
-            return await export_dialog(bot, uid, int(key))
+            return await export_dialog(bot, uid, int(key), *options)
         await restore(bot, uid, key)
     except Exception as exc:
         try:
@@ -74,6 +87,8 @@ def home():
 
 def flags():
     return {
+        "search": tr("🔎 Поиск по тексту", "🔎 Text search"),
+        "opt_in": tr("Новые чаты вручную", "Approve new chats"),
         "graphics": tr("♟ Шахматная графика", "♟ Chess diagrams"),
         "deletions": tr("🗑 Удаления", "🗑 Deletions"),
         "dialog": tr("📚 Полные диалоги", "📚 Full dialogs"),
@@ -258,6 +273,8 @@ async def menu(bot, owner, uid, action="home", message_id=None):
     elif op in (
         "group",
         "retrydelete",
+        "erase_mine",
+        "chat_days",
         "dialog",
         "restore",
         "erase",
@@ -325,6 +342,9 @@ async def menu(bot, owner, uid, action="home", message_id=None):
             rows = [[(tr("📦 Мои записи", "📦 My records"), "list:0:")]]
             if info.get("admin") or info.get("reader") or pin.get("enabled"):
                 rows.append([(tr("🔐 Безопасность", "🔐 Security"), "security")])
+            rows.append(
+                [(tr("Удалить мои сообщения", "Erase my messages"), "ask:erase_mine")]
+            )
             rows.append([(tr("Команды", "Commands"), "help")])
             rows.append(LANG)
             return await show(
@@ -441,13 +461,80 @@ async def menu(bot, owner, uid, action="home", message_id=None):
                 label=details.title or "",
             )
         return await show(tr("Настройка группы сохранена.", "Group settings saved."))
+    if op == "erase_mine":
+        count = (await rpc(uid, "erase_mine"))["removed"]
+        return await show(tr(f"Удалено записей: {count}", f"Records erased: {count}"))
+    if op == "chat_days" and root:
+        await rpc(uid, "chat_days", chat=int(args[0]), days=int(args[1]))
+        return await show(
+            tr("Срок хранения изменён.", "Retention updated."), back="sources:0"
+        )
+    if op == "retention" and root:
+        chat = int(args[0])
+        return await show(
+            tr(
+                "Сколько дней хранить этот диалог?",
+                "How many days should this chat be kept?",
+            ),
+            [
+                [(str(d), f"ask:chat_days:{chat}:{d}") for d in (1, 7, 30, 90)],
+                [(tr("Общий срок", "Use default"), f"ask:chat_days:{chat}:0")],
+            ],
+            "sources:0",
+        )
+    if op in ("favorite", "tag"):
+        if op == "tag":
+            await rpc(uid, "mark", id=args[0], tag=":".join(args[1:]))
+        else:
+            await rpc(uid, "mark", id=args[0], favorite=args[1] == "1")
+        return await panels.archive(uid, root, "item", args, show)
+    if op == "searchhelp":
+        return await show(
+            tr(
+                "Поиск по удалённым сообщениям и личным меткам\n\n/search слово\n/tag ID метка\n/tag ID — убрать метку\n\nПоиск по тексту и именам файлов включается в настройках для новых записей.",
+                "Search deleted messages and your tags\n\n/search word\n/tag ID label\n/tag ID removes the tag\n\nEnable text and filename indexing in Settings for new records.",
+            ),
+            back="list:0:",
+        )
+    if op in ("search", "moresearch"):
+        query = ":".join(args) if op == "search" else search_query(uid, args[0])
+        result = await rpc(
+            uid,
+            "search",
+            query=query,
+            before=int(args[1]) if op == "moresearch" else 2**63 - 1,
+        )
+        rows = []
+        for key in result["rows"]:
+            found = (await rpc(uid, "list", id=key))["rows"]
+            if found:
+                record = found[0]
+                title = await panels.name(uid, record[1]) if root else str(record[1])
+                rows.append([(title + " · " + date(record[2]), "item:" + key)])
+        if result["before"]:
+            # Store a short-lived query separately from privileged confirmations.
+            import secrets
+
+            token = secrets.token_hex(8)
+            _searches[uid] = (token, query)
+            asyncio.get_running_loop().call_later(120, forget_search, uid, token)
+            rows.append(
+                [(tr("Далее", "Next"), f"moresearch:{token}:{result['before']}")]
+            )
+        return await show(
+            tr("Результаты поиска", "Search results")
+            if rows
+            else tr("Ничего не найдено.", "No results."),
+            rows,
+            "list:0:",
+        )
     if op in ("list", "item", "history", "calendar"):
         return await panels.archive(uid, root, op, args, show)
     if op in ("security", "audit", "rights", "candidates"):
         return await panels.security(uid, root, pin, op, args, show)
     if op == "ask":
         task = args[0]
-        if task not in ("erase", "restore") and not root:
+        if task not in ("erase", "restore", "erase_mine") and not root:
             raise PermissionError
         prompt = tr("Подтвердите действие", "Confirm action")
         if task == "retrydelete":
@@ -466,7 +553,17 @@ async def menu(bot, owner, uid, action="home", message_id=None):
                 ],
                 "inbox",
             )
-        if task == "enable":
+        if task == "erase_mine":
+            prompt = tr(
+                "Удалить все ваши сообщения из активного архива и буфера? Запись новых сообщений продолжится. Копии могут остаться в резервных снимках.",
+                "Erase all messages you authored from the active archive and buffer? Recording continues. Backups may retain copies.",
+            )
+        elif task == "chat_days":
+            prompt = tr(
+                "Сменить срок хранения? Более старые записи будут удалены.",
+                "Change retention? Older records will be erased.",
+            )
+        elif task == "enable":
             prompt = tr(
                 "Включить архив для всех личных чатов?\n\nЯ подтверждаю, что предупредил собеседников и получил согласие на архивирование. Это относится и к новым диалогам, доступным через Telegram Business.\n\nБот не пишет от моего имени. Только тестовые данные.",
                 "Enable all private chats?\n\nI confirm I have notified my contacts and obtained consent for archiving. This includes new chats available through Telegram Business.\n\nThe bot will not message contacts on my behalf. Synthetic data only.",
@@ -486,6 +583,8 @@ async def menu(bot, owner, uid, action="home", message_id=None):
                 else tr("Отозвать доступ", "Revoke access")
             )
             prompt += f"\nID {args[1]} · {scope}"
+            if len(args) > 4:
+                prompt += tr(f" · на {args[4]} ч.", f" · {args[4]} hours")
         elif task == "source":
             prompt = (
                 tr("Включить сбор", "Resume collection")
@@ -503,6 +602,16 @@ async def menu(bot, owner, uid, action="home", message_id=None):
                         else tr("выключить?", "turn off?")
                     )
                 )
+                if args[1] == "search":
+                    prompt += tr(
+                        "\nНовые тексты и имена файлов будут индексироваться локально в зашифрованном виде. Отключение удалит индекс.",
+                        "\nNew text and filenames are indexed locally under encryption. Disabling clears the index.",
+                    )
+                if args[1] == "opt_in":
+                    prompt += tr(
+                        "\nПри включении новые чаты остаются на паузе, пока вы не разрешите запись. Текущие чаты не изменятся.",
+                        "\nWhen enabled, new chats start paused until you approve recording. Existing chats are unaffected.",
+                    )
                 if args[1] == "dialog" and args[2] == "1":
                     prompt += tr(
                         "\nС этого момента сохраняются обе стороны всех включённых диалогов, включая ваши сообщения и правки. Выгрузка доступна только владельцу.",
@@ -556,6 +665,34 @@ async def menu(bot, owner, uid, action="home", message_id=None):
             if task == "source"
             else "home",
         )
+    if op == "collection" and root:
+        kind, key = args
+        if kind not in ("album", "timeline"):
+            raise ValueError
+        records = (await rpc(uid, "list", id=key))["rows"]
+        if not records:
+            raise PermissionError
+        chat = records[0][1]
+        return await show(
+            tr(
+                "Отправить доступные удалённые части альбома сюда в ZIP? Telegram может передать не все элементы.",
+                "Send the available deleted album items here as a ZIP? Some items may be missing.",
+            )
+            if kind == "album"
+            else tr(
+                "Отправить сохранённые версии и изменения сюда открытым файлом?",
+                "Send the stored versions and changes here as a decrypted file?",
+            ),
+            [
+                [
+                    (
+                        tr("Получить", "Get file"),
+                        guard.confirmation(uid, f"dialog:{chat}:0:{kind}:{key}"),
+                    )
+                ]
+            ],
+            back="item:" + key,
+        )
     if op in ("restore", "dialog"):
         if uid in _restores or len(_restores) >= 2:
             return await show(
@@ -580,7 +717,17 @@ async def menu(bot, owner, uid, action="home", message_id=None):
                 )
             )
         _restores[uid] = asyncio.create_task(
-            send_restored(bot, uid, args[0], op == "dialog")
+            send_restored(
+                bot,
+                uid,
+                args[0],
+                op == "dialog",
+                (args[2], int(args[3]), int(args[4]))
+                if op == "dialog" and len(args) == 5
+                else ("md", 0, 2**63 - 1, args[2], args[3])
+                if op == "dialog" and len(args) == 4
+                else (),
+            )
         )
         return
     if op == "erase":
@@ -600,6 +747,39 @@ async def menu(bot, owner, uid, action="home", message_id=None):
                 back=back,
             )
         row = records[0]
+        if len(args) == 5:
+            fmt = args[2]
+            if fmt not in ("md", "json", "html"):
+                raise ValueError
+            start, end = int(args[3]), int(args[4])
+            if start >= end:
+                raise ValueError
+            return await show(
+                tr(
+                    "Получить расшифрованный файл здесь?",
+                    "Receive a decrypted file here?",
+                )
+                + "\n"
+                + panels.clean(row["label"], chat)
+                + " · "
+                + fmt.upper()
+                + "\n"
+                + date(start)
+                + " – "
+                + date(end - 1),
+                [
+                    [
+                        (
+                            tr("Получить файл", "Get file"),
+                            guard.confirmation(
+                                uid, f"dialog:{chat}:0:{fmt}:{start}:{end}"
+                            ),
+                        )
+                    ]
+                ],
+                back,
+            )
+        days = row.get("days") or (await settings(uid))["retention_days"]
         fmt = (
             tr("ZIP с текстом и вложениями", "ZIP with text and attachments")
             if row["media"]
@@ -610,6 +790,10 @@ async def menu(bot, owner, uid, action="home", message_id=None):
             + panels.clean(row["label"], chat)
             + "\n"
             + fmt
+            + tr(
+                f" · {days} дн.",
+                f" · {days} days",
+            )
             + tr(f" · Записей: {row['count']}", f" · Records: {row['count']}")
             + "\n\n"
             + tr(
@@ -622,9 +806,20 @@ async def menu(bot, owner, uid, action="home", message_id=None):
                         tr("📥 Получить файл", "📥 Get file"),
                         guard.confirmation(uid, f"dialog:{chat}:{args[1]}"),
                     )
-                ]
+                ],
+                [(tr("Формат и даты", "Format and dates"), f"formats:{chat}")],
             ],
             back,
+        )
+    if op == "formats":
+        chat = int(args[0])
+        return await show(
+            tr(
+                "Укажите формат и даты включительно по UTC. Вместо html можно выбрать json или md.",
+                "Choose format and inclusive UTC dates. Use json or md instead of html if preferred.",
+            )
+            + f"\n/export {chat} html 2026-01-01 2026-12-31",
+            back=f"download:{chat}:0",
         )
     if op == "storage":
         graphics = (await settings(uid))["graphics"]
@@ -673,7 +868,12 @@ async def menu(bot, owner, uid, action="home", message_id=None):
         )
     if op == "grant":
         await rpc(
-            uid, "grant", target=int(args[0]), chat=int(args[1]), on=args[2] == "1"
+            uid,
+            "grant",
+            target=int(args[0]),
+            chat=int(args[1]),
+            on=args[2] == "1",
+            hours=int(args[3]) if len(args) > 3 else 0,
         )
         return await show(tr("Права обновлены.", "Permissions updated."))
     if op == "source":
@@ -762,6 +962,24 @@ async def menu(bot, owner, uid, action="home", message_id=None):
 
 def command(text):
     cmd, *args = (text or "").split() or [""]
+    if cmd == "/export" and len(args) == 4:
+        start, end = [
+            int(datetime.strptime(v, "%Y-%m-%d").replace(tzinfo=UTC).timestamp())
+            for v in args[2:]
+        ]
+        if args[1] not in ("html", "json", "md"):
+            raise ValueError
+        return f"download:{int(args[0])}:0:{args[1]}:{start}:{end + 86400}"
+    if cmd == "/search":
+        return "search:" + " ".join(args) if args else "searchhelp"
+    if cmd == "/tag" and args:
+        return "tag:" + args[0] + ":" + " ".join(args[1:])
+    if cmd == "/erase_mine":
+        return "ask:erase_mine"
+    if cmd == "/grant" and len(args) == 3:
+        if not 1 <= int(args[2]) <= 8760 or int(args[1]) == 0:
+            raise ValueError
+        return f"ask:grant:{int(args[0])}:{int(args[1])}:1:{int(args[2])}"
     if cmd == "/inbox":
         return "inbox"
     if cmd == "/dialogs":

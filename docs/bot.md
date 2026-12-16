@@ -61,3 +61,20 @@ Default capture ignores outgoing messages. Each eligible incoming message occupi
 This single-owner installation has one destination. Without a destination each ordinary private chat has 50 MiB for encrypted payloads and wrapped keys, including temporary data. Administrators are exempt. Setting a destination removes this limit installation-wide. Local copies remain necessary for recovery. SQLite indexes, reusable pages, WAL, snapshots and working memory are outside this quota. New records over quota are rejected. If PGN expansion exceeds quota, the encrypted original stays queued for hourly retry until space becomes available or retention expires.
 
 The poller retries unexpected handler errors up to five times before skipping the event. The receiver retains the Telegram offset until encrypted inbox storage succeeds. A six-minute progress timeout lets Docker or systemd restart the poller. This cannot recover updates that have expired on Telegram.
+
+## Find and organize deleted messages
+
+- **Settings → Text search** enables encrypted local indexing for future messages. Turn it off to remove the index. It does not backfill older records. Search covers only deleted incoming records the caller may decrypt.
+- Use `/search invoice` to match a substring of the original text, filename or one of your tags. Open **Deleted messages → Search** for a reminder. Searches inspect up to 500 records per page. Continue with **Next**. Query text is sent through Telegram and is held in bot memory for pagination for up to two minutes.
+- Open a record to toggle its star. Use **Favorites** to see your stars. `/tag ID travel` sets a private label. Send `/tag ID` to clear it. Tags work without text indexing.
+- The owner can open an album item and choose **Get album**. The ZIP contains available deleted items from that chat and album, sorted by Telegram date and message ID in the transcript. Older releases did not index album membership. Missing messages cannot be inferred. **Compare versions** includes stored edits when full capture was active.
+
+## Export and privacy
+
+Open `/dialogs` and select a chat. **Format and dates** shows a command for that chat. For example, `/export 123 json 2026-01-01 2026-01-31` exports records dated within January, inclusive, using UTC archive timestamps. Choose `html`, `json` or `md`. The output includes text changes between versions and local links to available attachments. The owner must confirm delivery. For a large dialog choose shorter ranges. Decrypted files delivered through Telegram can persist beyond local retention.
+
+**Settings → Approve new chats** starts future chats paused. Open **Choose chats** to enable them individually. This does not change existing sources and never overrides a withdrawal. The calendar next to a chat sets an independent retention period. Select **Use default** to restore the global setting.
+
+Use `/grant USER CHAT 24` to authorize reading for 24 hours (1–8760 hours). Omitting the duration gives ongoing access. Only the owner can issue grants. Chat 0 is for administration and does not accept a duration. Access is checked again after decoding.
+
+Use `/erase_mine` and confirm to remove your own messages across active records, dialogs, buffers and associated search data. It also removes your stars and tags. Use `/stop` first to stop future capture. A group post may remain until Telegram permits cleanup. Backups have independent lifetimes.

@@ -79,6 +79,38 @@ async def archive(uid, root, op, args, show):
             + f"\n{state}\nID  {key}"
         )
         rows = []
+        if reader:
+            marks = await rpc(uid, "mark", id=key)
+            if root and marks.get("album"):
+                rows.append(
+                    [
+                        (
+                            tr("📷 Получить альбом", "📷 Get album"),
+                            f"collection:album:{key}",
+                        )
+                    ]
+                )
+            if root and version > 1:
+                rows.append(
+                    [
+                        (
+                            tr("Сравнить версии", "Compare versions"),
+                            f"collection:timeline:{key}",
+                        )
+                    ]
+                )
+            if marks["tag"]:
+                text += "\n🏷 " + marks["tag"]
+            rows.append(
+                [
+                    (
+                        tr("Убрать из избранного", "Unfavorite")
+                        if marks["favorite"]
+                        else tr("⭐ В избранное", "⭐ Favorite"),
+                        f"favorite:{key}:{int(not marks['favorite'])}",
+                    )
+                ]
+            )
         if ready and reader:
             rows.append([(tr("🔓 Восстановить", "🔓 Restore"), "ask:restore:" + key)])
         rows.append(
@@ -102,12 +134,20 @@ async def archive(uid, root, op, args, show):
                 (tr("📅 Дата", "📅 Date"), "calendar:today"),
             ],
         ]
+        rows.append(
+            [
+                (tr("⭐ Избранное", "⭐ Favorites"), "list:0:favorite"),
+                (tr("🔎 Поиск", "🔎 Search"), "searchhelp"),
+            ]
+        )
         if root:
             rows.append([(tr("👤 По диалогу", "👤 By chat"), "pick:0")])
         if event.startswith("chat="):
             query["chat"] = int(event[5:])
         elif event.startswith("date="):
             query["date"] = event[5:]
+        elif event == "favorite":
+            query["favorite"] = True
         elif event == "media":
             query["media"] = True
         else:
@@ -118,6 +158,7 @@ async def archive(uid, root, op, args, show):
                 "deleted": tr("удалённые", "deleted"),
                 "edited": tr("изменённые", "edited"),
                 "media": tr("медиа", "media"),
+                "favorite": tr("избранное", "favorites"),
             }.get(event, event.split("=")[-1])
             rows.append([(tr("Все записи", "All records"), "list:0:")])
     entries = (await rpc(uid, op, offset=offset, **query))["rows"]
@@ -221,7 +262,7 @@ async def sources(uid, op, args, show):
                 )
             ]
         )
-    for chat, active, _, timed, label, withdrawn in data[:6]:
+    for chat, active, _, timed, label, withdrawn, days in data[:6]:
         icon = "🕒" if timed else "⛔" if withdrawn else "🟢" if active else "⚪"
         link = (
             f"list:0:chat={chat}"
@@ -237,6 +278,11 @@ async def sources(uid, op, args, show):
                 (
                     f"{icon} {clean(label, chat)}" if label else f"{icon} {chat}",
                     link,
+                ),
+                *(
+                    [(f"📅 {days or tr('Общий', 'Default')}", f"retention:{chat}")]
+                    if op == "sources" and chat > 0
+                    else []
                 ),
             ]
         )
@@ -257,8 +303,8 @@ async def sources(uid, op, args, show):
         return await show(tr("👤 Выберите диалог", "👤 Select chat"), rows, "list:0:")
     return await show(
         tr(
-            "👤 Диалоги\n\nВсе доступные личные чаты включены по умолчанию. Новые появятся после сообщения. Нажмите на чат, чтобы изменить сбор.\n\n🟢 Включён   ⚪ Пауза   🕒 Таймер   ⛔ Отказ",
-            "👤 Chats\n\nAll available private chats are on by default. New chats appear after a message. Tap to change collection.\n\n🟢 On   ⚪ Paused   🕒 Timer   ⛔ Opted out",
+            "👤 Диалоги\n\nНовые чаты появятся после сообщения. Нажмите на чат, чтобы изменить сбор.\n\n🟢 Включён   ⚪ Пауза   🕒 Таймер   ⛔ Отказ",
+            "👤 Chats\n\nNew chats appear after a message. Tap to change collection.\n\n🟢 On   ⚪ Paused   🕒 Timer   ⛔ Opted out",
         ),
         rows,
         "cfg",
@@ -284,6 +330,9 @@ async def security(uid, root, pin, op, args, show):
                     [(tr("📋 Журнал", "📋 Activity log"), "audit:0")],
                 ]
             )
+        rows.append(
+            [(tr("Удалить мои сообщения", "Erase my messages"), "ask:erase_mine")]
+        )
         state = tr("включён", "on") if pin["enabled"] else tr("выключен", "off")
         return await show(
             tr(
@@ -301,6 +350,12 @@ async def security(uid, root, pin, op, args, show):
     rows = []
     if op == "audit":
         titles = {
+            "restore_ready": ("Расшифровано", "Decrypted"),
+            "restore_failed": (
+                "Ошибка доступа или расшифровки",
+                "Access or decode failed",
+            ),
+            "erase_mine": ("Массовое удаление", "Bulk erasure"),
             "restore": ("Расшифровка", "Restore"),
             "erase": ("Удаление", "Erase"),
             "attested": ("Архив включён", "Enabled"),

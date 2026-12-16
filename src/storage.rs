@@ -33,7 +33,7 @@ pub async fn handle(
     if op == "deleted" {
         query(
                     "UPDATE entries SET deleted_at=unixepoch(),created=unixepoch(),event='deleted'
-                    WHERE rowid=(SELECT max(rowid) FROM entries WHERE chat=? AND mid=? AND origin=?)
+                    WHERE rowid=(SELECT max(rowid) FROM live_entries WHERE chat=? AND mid=? AND origin=?)
                     AND author=chat AND deleted_at IS NULL AND (dialog OR created>unixepoch()-86400) AND (SELECT deletions FROM settings)",
                 )
                 .bind(chat)
@@ -60,7 +60,8 @@ pub async fn handle(
                     return Ok(json!({"added":0}));
                 }
 
-        let added=query("INSERT INTO entries(id,chat,mid,author,revision,origin,wrapped,pending,media,dialog) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(origin,chat,mid,revision) DO NOTHING").bind(&id).bind(chat).bind(mid).bind(author).bind(num("revision")?).bind(origin).bind(wrapped).bind(pending).bind(r["media"]==true).bind(dialog).execute(&mut *tx).await?.rows_affected();
+        let profile = Profile::configured()?;
+        let added=query("INSERT INTO entries(id,chat,mid,author,revision,origin,wrapped,pending,media,dialog,ecc,compressed) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(origin,chat,mid,revision) DO NOTHING").bind(&id).bind(chat).bind(mid).bind(author).bind(num("revision")?).bind(origin).bind(wrapped).bind(pending).bind(r["media"]==true).bind(dialog).bind(profile.ecc).bind(profile.compressed).execute(&mut *tx).await?.rows_affected();
         let growth = crate::health::expansion(size.max(pending_size) as u64);
         if added > 0 && !crate::health::available(growth, 0)? {
             tx.rollback().await?;
@@ -74,6 +75,30 @@ pub async fn handle(
                 receive(&mut tx, &id, &key[..], reader, size),
             )
             .await??;
+        }
+        if added > 0
+            && let Some(album) = r["album"].as_str()
+        {
+            ensure!(!album.is_empty() && album.len() <= 128);
+            query("UPDATE entries SET album=? WHERE id=?")
+                .bind(album)
+                .bind(&id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        if added > 0
+            && let Some(value) = r["index"].as_str()
+            && !value.is_empty()
+            && query_scalar::<_, bool>("SELECT search FROM settings")
+                .fetch_one(&mut *tx)
+                .await?
+        {
+            ensure!(value.len() <= 65536);
+            query("INSERT INTO searchable(entry,data) VALUES(?,?)")
+                .bind(&id)
+                .bind(seal(&key[..], &format!("search:{id}"), value.as_bytes())?)
+                .execute(&mut *tx)
+                .await?;
         }
         if added > 0 {
             query("DELETE FROM entries WHERE chat=? AND mid=? AND origin=? AND id<>? AND deleted_at IS NULL AND dialog=0")

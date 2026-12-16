@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily verified NETSOR snapshot
+
+[Timer]
+OnCalendar=*-*-* 03:15:00 UTC
+RandomizedDelaySec=15min
+Persistent=true
+Unit=netsor-backup.service
+
+[Install]
+WantedBy=timers.target

@@ -261,3 +261,195 @@ cp in out
                     db.execute("UPDATE inbox SET created=0 WHERE seq=?", (seq,))
             self.assertFalse((await rpc(1, "inbox_retry_deletion", seq=seq))["queued"])
         self.assertEqual((await rpc(1, "inbox_status"))["deletions"], [])
+
+    async def test_private_catalog_grant_expiry_and_erase(self):
+        from bot.ipc import settings
+
+        await settings(1, ("opt_in", 1))
+        await rpc(1, "discover", chat=7, origin="fake")
+        self.assertFalse(
+            (await rpc(1, "check", chat=7, author=7, origin="fake"))["allowed"]
+        )
+        await rpc(1, "source", chat=7, on=True)
+        self.assertTrue(
+            (await rpc(1, "check", chat=7, author=7, origin="fake"))["allowed"]
+        )
+        await settings(1, ("search", 1))
+        entry = (
+            await rpc(1, "save", **self.src, data=self.data, index="КлючЁвое Фото.pdf")
+        )["id"]
+        self.assertFalse((await rpc(1, "search", query="фото"))["rows"])
+        await rpc(1, "deleted", origin="fake", chat=2, mid=1)
+        await self.ready()
+        await rpc(1, "grant", target=3, chat=2, hours=1, on=True)
+        await rpc(3, "mark", id=entry, tag="Личная", favorite=True)
+        self.assertEqual((await rpc(3, "search", query="ключё"))["rows"], [entry])
+        self.assertEqual((await rpc(3, "search", query="личная"))["rows"], [entry])
+        self.assertFalse((await rpc(1, "search", query="личная"))["rows"])
+        self.assertEqual((await rpc(3, "list", favorite=True))["rows"][0][0], entry)
+        self.assertFalse((await rpc(1, "list", favorite=True))["rows"])
+        with sqlite3.connect(self.db) as db:
+            self.assertNotIn(
+                "Фото".encode(), db.execute("select data from searchable").fetchone()[0]
+            )
+            db.execute("update grants set expires=0")
+        self.assertFalse((await rpc(3, "search", query="ключё"))["rows"])
+        with self.assertRaises(PermissionError):
+            await rpc(3, "mark", id=entry)
+        with self.assertRaises(PermissionError):
+            await rpc(3, "restore", id=entry)
+        self.assertEqual((await rpc(3, "erase_mine"))["removed"], 0)
+        self.assertEqual((await rpc(2, "erase_mine"))["removed"], 1)
+        with sqlite3.connect(self.db) as db:
+            for table in ("marks", "searchable", "parts", "entries"):
+                self.assertEqual(
+                    db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0
+                )
+
+    async def test_chat_days_and_live_permissions(self):
+        await rpc(1, "chat_days", chat=2, days=1)
+        entry = (await rpc(1, "save", **self.src, data=self.data))["id"]
+        await rpc(1, "deleted", origin="fake", chat=2, mid=1)
+        await self.ready()
+        with sqlite3.connect(self.db) as db:
+            db.execute("UPDATE entries SET created=created-90000")
+        self.assertFalse((await rpc(1, "list"))["rows"])
+        self.assertNotIn("id", await rpc(1, "next"))
+        with self.assertRaises(PermissionError):
+            await rpc(1, "restore", id=entry)
+
+    async def test_shared_blocks_and_key_rotation(self):
+        import io
+
+        from bot import recovery
+        from bot.ipc import settings
+
+        self.enterContext(
+            patch.dict(
+                os.environ, NETSOR_DEDUP="1", NETSOR_ENGINE="target/debug/netsor-engine"
+            )
+        )
+        await self.stop()
+        await self.boot()
+        await settings(1, ("dialog", 1))
+        data = os.urandom(90000)
+        for mid in (1, 2):
+            await rpc(
+                1,
+                "save",
+                **dict(self.src, mid=mid),
+                size=len(data),
+                upload=io.BytesIO(data),
+                media=True,
+            )
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM blocks").fetchone()[0], 1)
+        await rpc(1, "pin_set", code="827314")
+        await rpc(1, "inbox_put", update_id=5, payload="synthetic event")
+        snapshot = recovery.backup(self.db, self.root / "snapshots", 2)
+        new = self.root / "new.key"
+        new.write_bytes(os.urandom(32))
+        new.chmod(0o600)
+        dest = self.root / "fresh"
+        with patch.object(recovery, "engine", wraps=recovery.engine) as invoke:
+            original = invoke._mock_wraps
+
+            def interrupt(action, *args, **kw):
+                result = original(action, *args, **kw)
+                if action == "rotate":
+                    raise InterruptedError
+                return result
+
+            invoke.side_effect = interrupt
+            with self.assertRaises(InterruptedError):
+                recovery.rotate(snapshot, dest, new)
+        rotated = recovery.rotate(snapshot, dest, new)
+        recovery.verify(snapshot)
+        await self.stop()
+        os.environ.update(
+            NETSOR_MASTER_KEY_FILE=str(new), NETSOR_DATABASE_PATH=str(rotated)
+        )
+        await self.boot()
+        self.assertTrue((await rpc(1, "pin_verify", code="827314"))["ok"])
+        self.assertEqual(
+            (await rpc(1, "inbox_read"))["events"][0][1], "synthetic event"
+        )
+        self.assertEqual((await rpc(1, "label", chat=2))["label"], "test")
+        stream = io.BytesIO()
+        record = await rpc(1, "dialog", chat=2, after=0, download=stream)
+        self.assertEqual(stream.getvalue(), data)
+        await rpc(1, "erase", id=record["id"])
+        stream = io.BytesIO()
+        await rpc(1, "dialog", chat=2, after=0, download=stream)
+        self.assertEqual(stream.getvalue(), data)
+        await rpc(2, "erase_mine")
+        with sqlite3.connect(rotated) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM blocks").fetchone()[0], 0)
+
+    async def test_album_retry_and_timeline_boundaries(self):
+        import io
+
+        from bot.ipc import settings
+
+        await settings(1, ("dialog", 1))
+        keys = []
+        for mid, rev, group in (
+            (7, 1, "a"),
+            (7, 2, "a"),
+            (8, 3, "a"),
+            (9, 4, "b"),
+            (10, 5, "a"),
+        ):
+            item = await rpc(
+                1,
+                "save",
+                **dict(self.src, mid=mid, revision=rev),
+                album=group,
+                data=self.data,
+            )
+            keys.append(item["id"])
+        for mid in (7, 8, 9):
+            await rpc(1, "deleted", origin="fake", chat=2, mid=mid)
+        await self.ready()
+        self.assertTrue((await rpc(1, "mark", id=keys[1]))["album"])
+
+        async def collect(scope):
+            cursor = 0
+            found = []
+            while True:
+                result = await rpc(
+                    1,
+                    "dialog",
+                    chat=2,
+                    reference=keys[1],
+                    scope=scope,
+                    after=cursor,
+                    download=io.BytesIO(),
+                )
+                if "id" not in result:
+                    break
+                cursor = result["after"]
+                found.append(result["id"])
+            return found
+
+        self.assertEqual(await collect("album"), keys[1:3])
+        self.assertEqual(await collect("timeline"), keys[:2])
+        await rpc(2, "erase", id=keys[0])
+        with self.assertRaises(PermissionError):
+            await rpc(1, "dialog", chat=2, verify=keys[:2])
+        with self.assertRaises(PermissionError):
+            await rpc(2, "dialog", chat=2, reference=keys[1], scope="album")
+
+    async def test_long_outage_and_claim_boundary(self):
+        for uid in (901, 902):
+            await rpc(1, "inbox_put", update_id=uid, payload="synthetic")
+        [first, second] = (await rpc(1, "inbox_read"))["events"]
+        await rpc(1, "inbox_claim", seq=first[0])
+        await self.stop()
+        with sqlite3.connect(self.db) as db:
+            db.execute("UPDATE inbox SET created=created-43200")
+        await self.boot()
+        for uid in (901, 902):
+            await rpc(1, "inbox_put", update_id=uid, payload="duplicate")
+        self.assertFalse((await rpc(1, "inbox_claim", seq=first[0]))["claimed"])
+        self.assertEqual((await rpc(1, "inbox_read"))["events"], [second])

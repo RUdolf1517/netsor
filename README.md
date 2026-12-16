@@ -62,6 +62,10 @@ Enable **Full dialogs → Enable full dialogs** to retain both sides from then o
 
 Only messages received before deletion can be recovered. Telegram does not provide a general deletion feed for ordinary groups. View-once and self-destructing content are excluded.
 
+**Find a message** with `/search`, add private tags or star important records. Enable text indexing in Settings for new records. Use `/dialogs` to export full conversations as Markdown, JSON or HTML. See the [bot guide](docs/bot.md#find-and-organize-deleted-messages).
+
+**Protect your archive.** Fresh installations schedule seven rotating daily snapshots. Keep a second copy off the VPS and store the key separately. See [backup and recovery](docs/operations.md#scheduled-backups).
+
 ## Updates
 
 Prepare the latest version on the VPS while the current one keeps running:

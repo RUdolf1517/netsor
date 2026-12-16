@@ -216,3 +216,31 @@ class Telegram(unittest.IsolatedAsyncioTestCase):
         ) as z:
             self.assertEqual(z.read("media/1.bin"), b"synthetic")
             self.assertIn(b"demo", z.read("dialog.md"))
+
+    def test_structured_transcripts(self):
+        from bot.records import transcript
+
+        rows = [
+            dict(
+                message=i,
+                author=2,
+                date="2026-01-01",
+                edited=None,
+                group="1",
+                name="A",
+                text=text,
+            )
+            for i, text in [(2, "<script>"), (1, "Привет"), (1, "Утро")]
+        ]
+        data = json.loads(transcript(rows, "json"))
+        self.assertEqual([x["message"] for x in data], [1, 1, 2])
+        self.assertIn("+Утро", data[1]["diff"])
+        self.assertNotIn(b"<script>", transcript(rows, "html"))
+        self.assertIn(b"&lt;script&gt;", transcript(rows, "html"))
+        self.assertIn(b"~~~diff", transcript(rows, "md"))
+        self.assertEqual(command("/grant 2 3 24"), "ask:grant:2:3:1:24")
+        self.assertEqual(command("/erase_mine"), "ask:erase_mine")
+        self.assertEqual(
+            command("/export 3 json 2026-01-01 2026-01-02"),
+            "download:3:0:json:1767225600:1767398400",
+        )

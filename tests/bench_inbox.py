@@ -30,7 +30,9 @@ async def run(folder, count=100000):
             sent = {}
             for uid in range(first, min(first + 100, count)):
                 sent[uid] = time.monotonic()
-                await rpc(1, "inbox_put", update_id=uid, payload=json.dumps({"id": uid}))
+                await rpc(
+                    1, "inbox_put", update_id=uid, payload=json.dumps({"id": uid})
+                )
             await rpc(1, "inbox_put", update_id=first, payload="duplicate")
             for uid in sent:
                 if (uid - first) % 8 == 0:
@@ -40,19 +42,31 @@ async def run(folder, count=100000):
                     raise RuntimeError("event order mismatch")
                 await rpc(1, "inbox_done", seq=seq)
                 latency.append(time.monotonic() - sent[uid])
-            high = max(high, sum(p.stat().st_size for p in folder.glob("db*") if p.exists()))
+            high = max(
+                high, sum(p.stat().st_size for p in folder.glob("db*") if p.exists())
+            )
         if (await rpc(1, "inbox_read"))["events"]:
             raise RuntimeError("unprocessed events")
         elapsed = time.monotonic() - start
-        print(json.dumps(dict(
-            events=count, seconds=elapsed, events_per_second=count / elapsed,
-            p95_seconds=sorted(latency)[int(count * 0.95)], peak_db_bytes=high,
-        )))
+        print(
+            json.dumps(
+                dict(
+                    events=count,
+                    seconds=elapsed,
+                    events_per_second=count / elapsed,
+                    p95_seconds=sorted(latency)[int(count * 0.95)],
+                    peak_db_bytes=high,
+                )
+            )
+        )
     finally:
         if engine.returncode is None:
             engine.terminate()
         await engine.wait()
-        print("engine peak RSS KiB", resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
+        print(
+            "engine peak RSS KiB",
+            resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,
+        )
 
 
 if __name__ == "__main__":
@@ -65,6 +79,9 @@ if __name__ == "__main__":
             NETSOR_RUNTIME_DIR=temp,
             NETSOR_DATABASE_PATH=str(path / "db"),
             NETSOR_MASTER_KEY_FILE=str(path / "key"),
-            NETSOR_SHACHOFEN_BIN=str(Path("target/shachofen/release/shachofen").resolve()),
+            NETSOR_SHACHOFEN_BIN=os.getenv(
+                "NETSOR_SHACHOFEN_BIN",
+                str(Path("target/shachofen/release/shachofen").resolve()),
+            ),
         ):
-            asyncio.run(run(path))
+            asyncio.run(run(path, int(os.getenv("NETSOR_BENCH_EVENTS", "100000"))))

@@ -48,7 +48,7 @@ For manual recovery stop the path unit first. Stop netsor-bot and netsor-engine 
 - **No Business events** — check Telegram account connection permissions and selected chats. Disable any other polling instance or webhook for this token.
 - **No Install button** — prepare a candidate on the VPS. Confirm the mode with `sudo netsorctl status`.
 - **Missing delivery** — inspect the destination for the record ID before retrying. Ambiguous Telegram responses may otherwise cause duplicates.
-- **Queue growing** — inspect free space, tmpfs, permissions and the engine log. Encoding runs in a single background worker.
+- **Queue growing** — inspect free space, tmpfs, permissions and the engine log. The default is one background worker.
 
 ## Offline snapshots and export
 
@@ -82,39 +82,46 @@ export also verifies the decoded content. Test exports regularly. SQLite
 metadata is not encrypted by the snapshot tool. Old copies may restore
 deleted entries and contain queued events. Restrict access and lifetime.
 
-For automatic snapshots, create a private /etc/netsor/backup.env with the
-variables above and absolute paths. Adjust the working directory and Python
-path to your installation. Example systemd units:
+### Scheduled backups
 
-```ini
-# /etc/systemd/system/netsor-backup.service
-[Unit]
-Description=Verified NETSOR archive snapshot
-RequiresMountsFor=/mnt/private/netsor
-[Service]
-Type=oneshot
-UMask=0077
-EnvironmentFile=/etc/netsor/backup.env
-WorkingDirectory=/opt/netsor/current
-ExecStart=/opt/netsor/current/.venv/bin/python -m bot.recovery backup /var/lib/netsor/archive.db /mnt/private/netsor --keep 7
+New Docker and native installs enable `netsor-backup.timer`. It runs daily between 03:15 and 03:30 UTC and catches up after downtime. The job verifies each SQLite snapshot and its encrypted manifest before rotating the seven most recent snapshots for the active key. Daily snapshots live under `/var/backups/netsor-daily`. Pre-update snapshots use a separate path. Mount a private encrypted volume at the daily path if available. A local copy alone cannot recover a lost disk.
+
+For an existing installation, review any custom backup units before installing the supplied service. The helper replaces the NETSOR backup service and timer. Run from a trusted checkout after upgrading. Restart once to reload the health marker path.
+
+```bash
+sudo scripts/install-backups.sh
+sudo netsorctl restart
+sudo systemctl start netsor-backup.service
+systemctl list-timers netsor-backup.timer
 ```
 
-```ini
-# /etc/systemd/system/netsor-backup.timer
-[Unit]
-Description=Daily NETSOR backup
-[Timer]
-OnCalendar=daily
-Persistent=true
-[Install]
-WantedBy=timers.target
+Check the last verified timestamp in `/health`. The marker is written to `/var/lib/netsor/backup-state/netsor-verified.timestamp`. Copy verified snapshots to independent storage and keep the master key separately. Verify a local export before relying on a backup. A snapshot can still contain keys for deleted records until all copies expire.
+
+### Offline master key rotation
+
+Use a private working directory and a trusted checkout with the release engine and Python environment built. Stop capture for the final cutover and take a fresh verified snapshot. Keep the original key, database and snapshot together as a matching rollback set, stored with separate access controls. Verify the old snapshot before proceeding. Ensure enough space for the output and another verified copy. The following commands assume the environment described above.
+
+```bash
+umask 077
+scripts/netsor-recovery verify "$SNAPSHOT"
+# Create the key once. Keep this file outside both snapshot directories.
+(set -C; head -c 32 /dev/urandom > "$NEW_KEY")
+scripts/netsor-recovery rotate "$SNAPSHOT" "$PRIVATE_OUTPUT" "$NEW_KEY"
+NETSOR_MASTER_KEY_FILE="$NEW_KEY" scripts/netsor-recovery backup "$PRIVATE_OUTPUT/archive.db" "$NEW_SNAPSHOTS" --keep 7
 ```
 
-Test the service once, then enable with sudo systemctl enable --now
-netsor-backup.timer. Only use a dedicated directory. Rotation runs after
-verification and only considers snapshot directories with a readable
-manifest authenticated by this owner's current key. Copies under prior
-keys need separate retention management.
+If interrupted, repeat only the rotate command with the same arguments. Authenticated batches allow a restart without exposing the live database to partial changes. The engine rewraps entry keys, shared block keys, PIN verifiers, source labels, inbox data and the owner verifier. PGNs keep their record keys. No key material is sent to Telegram. Test an offline export from the new snapshot with the new key and compare it with an export using the original pair. Follow the stopped-service restore procedure above to activate the new database and key together. If verification fails, restore the original pair. Never mix WAL files or keys from different generations. The rotation command never switches the live key. Old snapshots require their old key and need separate retention management.
+
+### Codec and worker options
+
+Set these in `/etc/netsor/engine.env` and restart. New records remember their pinned revision, PGN format, ECC and compression options. Legacy records default to V2 with ECC and compression off. The pinned SDK seal/open interface emits binary messages. The isolated CLI remains necessary for encrypted PGNs.
+
+| Variable | Default | Scope |
+| --- | --- | --- |
+| NETSOR_WORKERS | 1 | 1–4 concurrent encoding jobs. Start with one on small hosts. Each worker verifies every part before delivery. |
+| NETSOR_ECC | 0 | 0–8 parity records per eight chunks. Higher values increase storage. |
+| NETSOR_COMPRESS | 0 | Set to 1 for V2 Zstd compression. Compressed length is observable. |
+| NETSOR_DEDUP | 0 | Set to 1 to share identical media blocks of at least 64 KiB within a single chat. Equality within the chat is observable. Each PGN remains independent. |
 
 ## Interrupted work and retries
 

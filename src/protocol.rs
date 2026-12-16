@@ -15,6 +15,10 @@ pub enum Operation {
     Lock,
     List,
     Erase,
+    EraseMine,
+    ChatDays,
+    Mark,
+    Search,
     Restore,
     Grant,
     Audit,
@@ -64,6 +68,62 @@ struct Header {
     op: Operation,
 }
 
+// Keep legacy fields optional, but never silently reinterpret a malformed
+// permission, transfer size or expiry. Borrow strings from the parsed frame.
+#[derive(Deserialize)]
+struct Options<'a> {
+    #[serde(default)]
+    hours: u16,
+    #[serde(default)]
+    size: usize,
+    #[serde(default)]
+    after: u64,
+    #[serde(default)]
+    offset: u64,
+    #[serde(default)]
+    media: bool,
+    #[serde(default)]
+    favorite: bool,
+    #[serde(default)]
+    stream: bool,
+    #[serde(default)]
+    edited: bool,
+    #[serde(default)]
+    on: Option<bool>,
+    #[serde(default)]
+    tag: Option<&'a str>,
+    #[serde(default)]
+    index: Option<&'a str>,
+    #[serde(default)]
+    query: Option<&'a str>,
+}
+
+impl Options<'_> {
+    fn valid(&self, op: Operation, body: &Value) -> bool {
+        let _flags = (self.media, self.favorite, self.stream, self.edited);
+        if self.size > 46 * 1024 * 1024
+            || self.after > i64::MAX as u64
+            || self.offset > i64::MAX as u64
+            || self.tag.is_some_and(|s| s.len() > 256)
+            || self.index.is_some_and(|s| s.len() > 65536)
+        {
+            return false;
+        }
+        match op {
+            Operation::Grant => {
+                self.on.is_some() && self.hours <= 8760 && (self.hours == 0 || body["chat"] != 0)
+            }
+            Operation::Source | Operation::Consent | Operation::Timer => self.on.is_some(),
+            Operation::Search => self
+                .query
+                .is_some_and(|s| !s.trim().is_empty() && s.len() <= 512),
+            Operation::ChatDays => body["days"].as_u64().is_some_and(|n| n <= 3650),
+            Operation::Save => (self.size > 0) != body["data"].is_string(),
+            _ => true,
+        }
+    }
+}
+
 pub struct Request {
     pub op: Operation,
     pub body: Value,
@@ -88,6 +148,7 @@ pub fn parse(line: &str) -> Result<Option<Request>, &'static str> {
         Save => &["chat", "author", "mid", "revision"],
         Check => &["chat", "author"],
         Deleted | Graphic | Cleaned | DeferCleanup => &["chat", "mid"],
+        ChatDays => &["chat", "days"],
         Grant => &["target", "chat"],
         Dialog | Discover | Timer | Consent | Source | Destination | Label => &["chat"],
         Ack => &["n", "mid"],
@@ -100,7 +161,7 @@ pub fn parse(line: &str) -> Result<Option<Request>, &'static str> {
     }
     let strings: &[&str] = match op {
         Save | Check | Deleted | Timer | Discover => &["origin"],
-        Erase | Restore | Graphic | Ack | Retry | History => &["id"],
+        Mark | Erase | Restore | Graphic | Ack | Retry | History => &["id"],
         PinSet | PinRemove | PinVerify => &["code"],
         InboxPut => &["payload"],
         _ => &[],
@@ -108,9 +169,9 @@ pub fn parse(line: &str) -> Result<Option<Request>, &'static str> {
     if strings.iter().any(|key| !body[*key].is_string()) {
         return Err("invalid");
     }
-    if matches!(op, Save)
-        && !body["data"].is_string()
-        && !matches!(body["size"].as_u64(), Some(1..=48_234_496))
+    if !Options::deserialize(&body)
+        .map_err(|_| "invalid")?
+        .valid(op, &body)
     {
         return Err("invalid");
     }
