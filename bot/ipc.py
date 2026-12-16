@@ -10,7 +10,11 @@ class QuotaExceeded(Exception):
     pass
 
 
-async def request(**fields) -> dict:
+class StoragePressure(RuntimeError):
+    """Retry without consuming the event's processing failure budget."""
+
+
+async def request(*, upload=None, download=None, **fields) -> dict:
     socket = Path(os.environ["NETSOR_RUNTIME_DIR"]) / "engine.sock"
     request = json.dumps(fields).encode()
     async with asyncio.timeout(
@@ -21,12 +25,30 @@ async def request(**fields) -> dict:
             writer.write(request + b"\n")
             await writer.drain()
             result = json.loads(await reader.readline())
+            if upload is not None and result.get("ready"):
+                while chunk := upload.read(65536):
+                    writer.write(chunk)
+                    await writer.drain()
+                result = json.loads(await reader.readline())
+            if download is not None and "size" in result:
+                remaining = result["size"]
+                if not 0 < remaining <= 46 * 1024 * 1024:
+                    raise ValueError("invalid archive length")
+                while remaining:
+                    chunk = await reader.readexactly(min(remaining, 65536))
+                    download.write(chunk)
+                    remaining -= len(chunk)
+                download.seek(0)
         finally:
             writer.close()
             await writer.wait_closed()
     match result.get("error"):
         case "quota":
             raise QuotaExceeded
+        case "capacity":
+            raise StoragePressure("engine storage pressure")
+        case "version":
+            raise RuntimeError("unsupported RPC version")
         case "limited":
             raise BlockingIOError("restore request limit")
         case "denied":
@@ -44,7 +66,7 @@ async def settings(user_id, change=None):
 
 
 async def rpc(user_id, op, **kwargs):
-    return await request(user_id=user_id, op=op, **kwargs)
+    return await request(user_id=user_id, op=op, version=2, **kwargs)
 
 
 if __name__ == "__main__":

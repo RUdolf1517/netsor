@@ -1,6 +1,13 @@
 mod archive;
 mod crypto;
+mod health;
+mod inbox;
+mod jobs;
+mod permissions;
+mod protocol;
+mod recovery;
 mod security;
+mod storage;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{
@@ -61,24 +68,41 @@ async fn execute(pool: &SqlitePool, owner: u64, line: &str) -> Result<Value, sql
 
 async fn serve(mut stream: UnixStream, pool: SqlitePool, owner: u64) -> std::io::Result<()> {
     let mut line = String::new();
-    BufReader::new((&mut stream).take(66_000_000))
-        .read_line(&mut line)
-        .await?;
+    let mut reader = BufReader::new(&mut stream);
+    (&mut reader).take(66_000_000).read_line(&mut line).await?;
+    let mut output = None;
     if !line.ends_with('\n') {
         return Ok(());
     }
-    let result = if let Ok(v) = serde_json::from_str::<Value>(&line)
-        && v.get("op").is_some()
-    {
-        archive::handle(&pool, owner as i64, v)
+    let result = match protocol::parse(&line) {
+        Ok(Some(request)) => {
+            let op = request.op;
+            let response =
+                archive::handle(&pool, owner as i64, request.body, &mut reader, &mut output)
+                    .await
+                    .unwrap_or_else(protocol::failure);
+            protocol::record(op, &response);
+            response
+        }
+        Ok(None) => execute(&pool, owner, &line)
             .await
-            .unwrap_or_else(|_| json!({"error":"storage"}))
-    } else {
-        execute(&pool, owner, &line)
-            .await
-            .unwrap_or_else(|_| json!({"error":"storage"}))
+            .unwrap_or_else(|_| json!({"error":"storage"})),
+        Err(code) => json!({"error":code,"supported":protocol::VERSION}),
     };
-    stream.write_all(format!("{result}\n").as_bytes()).await
+    stream.write_all(format!("{result}\n").as_bytes()).await?;
+    if let Some(mut file) = output {
+        use std::io::{Read, Seek};
+        file.rewind()?;
+        let mut buf = vec![0; 65536];
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            stream.write_all(&buf[..n]).await?;
+        }
+    }
+    Ok(())
 }
 
 #[tokio::main]
@@ -86,6 +110,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let owner = env::var("NETSOR_OWNER_ID")?.parse::<u64>()?;
     if owner == 0 {
         return Err("invalid owner".into());
+    }
+    if env::args().nth(1).as_deref() == Some("recovery") {
+        recovery::run(owner)?;
+        return Ok(());
     }
     let dir = PathBuf::from(env::var("NETSOR_RUNTIME_DIR")?);
     let meta = fs::symlink_metadata(&dir)?;
@@ -108,7 +136,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .journal_mode(SqliteJournalMode::Wal),
     )
     .await?;
-    sqlx::migrate!().run(&pool).await?;
+    // Early alpha.3 installations used version 8 for dialog capture.
+    // Only relabel the byte-identical migration, never a different schema.
+    let migrations = sqlx::migrate!();
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='_sqlx_migrations')",
+    )
+    .fetch_one(&pool)
+    .await?
+    {
+        let dialog = migrations
+            .iter()
+            .find(|m| m.version == 12)
+            .expect("dialog migration");
+        sqlx::query(
+            "UPDATE _sqlx_migrations SET version=12 WHERE version=8 AND checksum=? AND success=1",
+        )
+        .bind(dialog.checksum.as_ref())
+        .execute(&pool)
+        .await?;
+    }
+    migrations.run(&pool).await?;
     sqlx::query("UPDATE pins SET unlocked_until=0")
         .execute(&pool)
         .await?;

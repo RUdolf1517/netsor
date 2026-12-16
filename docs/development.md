@@ -26,3 +26,68 @@ Python receives Telegram updates and sends bounded JSON frames over a Unix socke
 The worker splits input into 3 MiB chunks. Each encrypted part contains a NETSOR1 header with record ID, sequence, total and SHA-256. Shachofen runs with --format v2 --ecc 0. Every part is decoded and compared byte for byte before publication. Failed jobs retry with increasing delays. The SDK binary format is separate from the CLI PGN carrier.
 
 A manual engine process requires NETSOR_OWNER_ID, NETSOR_RUNTIME_DIR and NETSOR_DATABASE_PATH. Add NETSOR_MASTER_KEY_FILE and an absolute NETSOR_SHACHOFEN_BIN for archive support. The bot reads .env and accepts NETSOR_BOT_TOKEN or NETSOR_BOT_TOKEN_FILE. Run both under the same dedicated UID. A standalone process has no VPS controls.
+
+## Media memory benchmark
+
+Build the release engine and pinned codec first. On an idle Linux host with
+systemd user scopes, cgroup v2 memory accounting and several GiB of scratch,
+run both budgets from the repository root. The test uses a private disposable
+database and a 45,000,000-byte random attachment. It checks the SHA-256 after
+restoration. Use the scope peak for total memory including codec processes
+and page cache. Per-process RSS peaks alone are not additive.
+
+```bash
+for limit in 512M 1G; do
+  systemd-run --user --wait --pipe --collect --working-directory="$PWD" \
+    -p MemoryAccounting=yes -p MemoryMax="$limit" -p MemorySwapMax=0 \
+    --setenv=NETSOR_ENGINE="$PWD/target/release/netsor-engine" \
+    "$PWD/.venv/bin/python" -m tests.bench_media
+done
+```
+
+## RPC and regression checks
+
+The Python operation client sends version 2. The engine accepts unversioned
+and v1 requests during upgrades. Legacy settings frames keep their schema.
+Operation names and required field types are validated before dispatch.
+Unknown operations and malformed requests return invalid. An unsupported
+version returns version and the supported major. Denied actions return
+denied, rate limits return limited and unavailable storage returns storage
+or capacity. A capacity refusal leaves archive work pending without consuming
+its processing failure budget. Redacted operation diagnostics contain the
+operation, stable code and retry class. Never include request bodies in logs.
+
+PR tests use isolated databases and synthetic events. The deterministic
+fault tests replace the codec with a gated test double. Other integration
+tests exercise the pinned binary. Run the longer workloads separately with
+bash scripts/resource-tests.sh after building both release binaries.
+Each memory scope runs 100,000 encrypted inbox events or the 45 MB media
+round trip. Inspect systemd totals, latency, database growth and RSS in
+the journal. A nonzero exit means at least one scope failed.
+
+For weekly execution on a dedicated Linux test host, place these files under
+~/.config/systemd/user/ and adjust the checkout path. Enable with
+systemctl --user enable --now netsor-resilience.timer.
+
+```ini
+# netsor-resilience.service
+[Service]
+Type=oneshot
+WorkingDirectory=%h/netsor
+ExecStart=/bin/bash scripts/resource-tests.sh
+TimeoutStartSec=17h
+```
+
+```ini
+# netsor-resilience.timer
+[Timer]
+OnCalendar=Sun *-*-* 03:00:00
+Persistent=true
+[Install]
+WantedBy=timers.target
+```
+
+The failover suite also tests an interrupted upload, a delete concurrent
+with a save, an uncertain delivery across restart, loss of a grant or
+expiry during decode, and restoring a pre-migration SQLite snapshot before
+reapplying migrations. Network and low-space cases use fault injection.

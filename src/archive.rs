@@ -3,7 +3,6 @@ use anyhow::{Result, anyhow, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use serde_json::{Value, json};
 use sqlx::{SqlitePool, query, query_as, query_scalar};
-use zeroize::Zeroizing;
 
 type ArchiveRow = (
     String,
@@ -38,18 +37,23 @@ fn read_label(chat: i64, b: Option<Vec<u8>>) -> Option<String> {
     std::str::from_utf8(&bytes).ok().map(str::to_owned)
 }
 
-pub async fn handle(db: &SqlitePool, owner: i64, r: Value) -> Result<Value> {
+pub async fn handle(
+    db: &SqlitePool,
+    owner: i64,
+    r: Value,
+    reader: &mut tokio::io::BufReader<&mut tokio::net::UnixStream>,
+    output: &mut Option<std::fs::File>,
+) -> Result<Value> {
     let num = |key: &str| r[key].as_i64().ok_or(anyhow!("integer"));
     let text = |key: &str| r[key].as_str().ok_or(anyhow!("text"));
     let uid = num("user_id")?;
     let chat = num("chat").unwrap_or(0);
     let op = text("op")?;
     let root = uid == owner;
-    let admin = root
-        || query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM admins WHERE uid=?)")
-            .bind(uid)
-            .fetch_one(db)
-            .await?;
+    if root && (op.starts_with("inbox_") || op == "cleanup_retry") {
+        return crate::inbox::handle(db, owner, op, &r).await;
+    }
+    let admin = crate::permissions::admin(db, uid, root).await?;
     let denied = json!({"error":"denied"});
     let ok = json!({"ok":true});
     if uid <= 0 {
@@ -61,26 +65,7 @@ pub async fn handle(db: &SqlitePool, owner: i64, r: Value) -> Result<Value> {
     ) {
         return security::pin(db, uid, owner, op, &r).await;
     }
-    if matches!(
-        op,
-        "list"
-            | "erase"
-            | "restore"
-            | "grant"
-            | "audit"
-            | "rights"
-            | "overview"
-            | "destination"
-            | "source"
-            | "sources"
-            | "label"
-            | "candidates"
-            | "uncertain"
-            | "interactive"
-            | "enable"
-            | "history"
-    ) && !security::access(db, uid).await?
-    {
+    if !crate::permissions::allowed(db, uid, op).await? {
         return Ok(denied);
     }
     if matches!(op, "grant" | "source" | "consent" | "destination" | "retry") {
@@ -199,17 +184,39 @@ pub async fn handle(db: &SqlitePool, owner: i64, r: Value) -> Result<Value> {
                 return Ok(json!({"error":"limited"}));
             }
             let key = open(master()?, &id, &wrapped)?;
-            let parts = query_scalar("SELECT pgn FROM parts WHERE entry=? ORDER BY n")
+            let count: i64 = query_scalar("SELECT count(*) FROM parts WHERE entry=?")
                 .bind(&id)
-                .fetch_all(db)
+                .fetch_one(db)
                 .await?;
             let name = id.clone();
-            let data = tokio::task::spawn_blocking(move || decode(&name, &key, parts)).await??;
+            let pool = db.clone();
+            let mut file = tokio::task::spawn_blocking(move || -> Result<std::fs::File> {
+                let mut file = tempfile::tempfile()?;
+                let load = |n: usize| {
+                    let part = query_scalar("SELECT pgn FROM parts WHERE entry=? AND n=?")
+                        .bind(&name)
+                        .bind(n as i64)
+                        .fetch_one(&pool);
+                    Ok(tokio::runtime::Handle::current().block_on(part)?)
+                };
+                decode(&name, &key, count as usize, load, &mut file)?;
+                Ok(file)
+            })
+            .await??;
             // Decoding large archives can outlive a permission grant.
             let valid:bool=query_scalar("SELECT EXISTS(SELECT 1 FROM entries WHERE id=? AND created>unixepoch()-86400*(SELECT retention_days FROM settings) AND (? OR EXISTS(SELECT 1 FROM grants g WHERE g.uid=? AND g.chat=entries.chat)))").bind(id).bind(root).bind(uid).fetch_one(db).await?;
             if !valid || !security::unlocked(db, uid).await? {
                 return Ok(denied);
             }
+            if r["stream"] == true {
+                let size = file.metadata()?.len();
+                *output = Some(file);
+                return Ok(json!({"size":size}));
+            }
+            use std::io::{Read, Seek};
+            file.rewind()?;
+            let mut data = vec![];
+            file.read_to_end(&mut data)?;
             return Ok(json!({"data":B64.encode(data)}));
         }
         _ if !root => return Ok(denied),
@@ -244,19 +251,65 @@ pub async fn handle(db: &SqlitePool, owner: i64, r: Value) -> Result<Value> {
                 return Ok(ok);
             };
             let key = open(master()?, &id, &wrapped)?;
-            let data = if let Some(bytes) = pending {
-                open(&key, &id, &bytes)?.to_vec()
+            let mut file = tempfile::tempfile()?;
+            if let Some(bytes) = pending {
+                use sha2::{Digest, Sha256};
+                use std::io::Write;
+                if let Ok(plain) = open(&key, &id, &bytes) {
+                    file.write_all(&plain)?;
+                } else {
+                    let header = open(&key, &format!("stream:{id}"), &bytes)?;
+                    let (count, hash) = std::str::from_utf8(&header)?
+                        .split_once(' ')
+                        .ok_or(anyhow!("manifest"))?;
+                    let mut sha = Sha256::new();
+                    for n in 0..count.parse::<usize>()? {
+                        let chunk: Vec<u8> =
+                            query_scalar("SELECT payload FROM chunks WHERE entry=? AND n=?")
+                                .bind(&id)
+                                .bind(n as i64)
+                                .fetch_one(db)
+                                .await?;
+                        let plain = open(&key, &format!("chunk:{id}:{n}"), &chunk)?;
+                        sha.update(&*plain);
+                        file.write_all(&plain)?;
+                    }
+                    ensure!(hex::encode(sha.finalize()) == hash);
+                }
             } else {
-                let parts = query_scalar("SELECT pgn FROM parts WHERE entry=? ORDER BY n")
+                let count: i64 = query_scalar("SELECT count(*) FROM parts WHERE entry=?")
                     .bind(&id)
-                    .fetch_all(db)
+                    .fetch_one(db)
                     .await?;
-                tokio::task::spawn_blocking(move || decode(&id, &key, parts)).await??
-            };
-            if !security::unlocked(db, uid).await? {
+                let name = id.clone();
+                let pool = db.clone();
+                file = tokio::task::spawn_blocking(move || -> Result<std::fs::File> {
+                    let mut file = tempfile::tempfile()?;
+                    let load = |n: usize| {
+                        let part = query_scalar("SELECT pgn FROM parts WHERE entry=? AND n=?")
+                            .bind(&name)
+                            .bind(n as i64)
+                            .fetch_one(&pool);
+                        Ok(tokio::runtime::Handle::current().block_on(part)?)
+                    };
+                    decode(&name, &key, count as usize, load, &mut file)?;
+                    Ok(file)
+                })
+                .await??;
+            }
+            if !security::unlocked(db, uid).await?
+                || !query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM entries WHERE id=? AND dialog)",
+                )
+                .bind(&id)
+                .fetch_one(db)
+                .await?
+            {
                 return Ok(denied);
             }
-            return Ok(json!({"after":cursor,"data":B64.encode(data)}));
+            let size = file.metadata()?.len();
+            *output = Some(file);
+            return Ok(json!({"after":cursor,"size":size}));
         }
         "overview" => {
             let (total,active,size,media):(i64,i64,i64,i64)=query_as(
@@ -363,123 +416,15 @@ pub async fn handle(db: &SqlitePool, owner: i64, r: Value) -> Result<Value> {
             }
             q.execute(db).await?;
         }
-        "check" | "save" | "deleted" => {
-            let origin = text("origin")?;
-            let author = num("author").unwrap_or(0);
-            let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-            let dialog: bool = query_scalar("SELECT dialog FROM settings")
-                .fetch_one(&mut *tx)
-                .await?;
-            let allowed:bool=query_scalar("SELECT EXISTS(
-                SELECT 1 FROM sources s,config c,settings t WHERE s.chat=?1 AND active AND timed=0
-                AND s.chat>0 AND s.chat<>c.owner AND NOT EXISTS(SELECT 1 FROM withdrawals WHERE chat=s.chat)
-                AND c.attested_at IS NOT NULL AND c.connection=?2
-                AND ((?3=s.chat AND (t.deletions OR t.dialog)) OR (?3=c.owner AND t.dialog)))")
-                .bind(chat).bind(origin).bind(if op=="deleted"{chat}else{author}).fetch_one(&mut *tx).await?;
-            if !allowed || op == "check" {
-                return Ok(json!({"allowed":allowed}));
-            }
-            let mid = num("mid")?;
-            if op == "deleted" {
-                query(
-                    "UPDATE entries SET deleted_at=unixepoch(),created=unixepoch(),event='deleted'
-                    WHERE rowid=(SELECT max(rowid) FROM entries WHERE chat=? AND mid=? AND origin=?)
-                    AND author=chat AND deleted_at IS NULL AND (dialog OR created>unixepoch()-86400) AND (SELECT deletions FROM settings)",
-                )
-                .bind(chat)
-                .bind(mid)
-                .bind(origin)
-                .execute(&mut *tx)
-                .await?;
-                tx.commit().await?;
-            } else {
-                let id = hex::encode(random::<12>());
-                let key = Zeroizing::new(random::<32>());
-                let bytes = B64.decode(text("data")?)?;
-                ensure!(!bytes.is_empty() && bytes.len() <= 46 * 1024 * 1024);
-                let wrapped = seal(master()?, &id, &key[..])?;
-                let pending = seal(&key[..], &id, &bytes)?;
-                if query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM entries WHERE chat=? AND mid=? AND origin=? AND deleted_at IS NOT NULL)").bind(chat).bind(mid).bind(origin).fetch_one(&mut *tx).await? {
-                    return Ok(json!({"added":0}));
-                }
-                let added=query("INSERT INTO entries(id,chat,mid,author,revision,origin,wrapped,pending,media,dialog) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(origin,chat,mid,revision) DO NOTHING").bind(&id).bind(chat).bind(mid).bind(author).bind(num("revision")?).bind(origin).bind(wrapped).bind(pending).bind(r["media"]==true).bind(dialog).execute(&mut *tx).await?.rows_affected();
-                if added > 0 {
-                    query("DELETE FROM entries WHERE chat=? AND mid=? AND origin=? AND id<>? AND deleted_at IS NULL AND dialog=0")
-                        .bind(chat).bind(mid).bind(origin).bind(&id).execute(&mut *tx).await?;
-                    if query_scalar::<_, bool>(
-                        "SELECT EXISTS(SELECT 1 FROM over_quota WHERE chat=?)",
-                    )
-                    .bind(chat)
-                    .fetch_one(&mut *tx)
-                    .await?
-                    {
-                        return Ok(json!({"error":"quota"}));
-                    }
-                }
-                tx.commit().await?;
-                return Ok(json!({"id":id,"added":added}));
-            }
+        "alarm" => {
+            let status = crate::health::report(db).await?;
+            let attention =
+                status["pressure"] == true || status["stalled"] == true || status["codec"] == false;
+            return Ok(json!({"attention":attention}));
         }
-        "next" => {
-            let row:Option<(String,i64,i64,Vec<u8>,i64,bool)>=query_as("SELECT entry,n,destination,pgn,created,graphics FROM parts p JOIN entries e ON p.entry=e.id CROSS JOIN config CROSS JOIN settings WHERE state=0 AND created>unixepoch()-86400*retention_days AND deleted_at IS NOT NULL AND destination IS NOT NULL ORDER BY p.rowid LIMIT 1").fetch_optional(db).await?;
-            if let Some((id, n, dest, bytes, created, graphics)) = row {
-                let res =
-                    query("UPDATE parts SET state=1,dest=? WHERE entry=? AND n=? AND state=0")
-                        .bind(dest)
-                        .bind(&id)
-                        .bind(n)
-                        .execute(db)
-                        .await?;
-                if res.rows_affected() == 1 {
-                    return Ok(
-                        json!({"id":id,"n":n,"chat":dest,"data":B64.encode(bytes),"created":created,"graphics":graphics}),
-                    );
-                }
-            }
-        }
-        "graphic" => {
-            query("INSERT INTO graphics VALUES(?,?,?)")
-                .bind(text("id")?)
-                .bind(chat)
-                .bind(num("mid")?)
-                .execute(db)
-                .await?;
-        }
-        "ack" => {
-            query("UPDATE parts SET state=2,sent=? WHERE entry=? AND n=? AND state=1")
-                .bind(num("mid")?)
-                .bind(text("id")?)
-                .bind(num("n")?)
-                .execute(db)
-                .await?;
-        }
-        "retry" => {
-            query("UPDATE parts SET state=0 WHERE entry=? AND state=1")
-                .bind(text("id")?)
-                .execute(db)
-                .await?;
-        }
-        "uncertain" => {
-            let ids: Vec<String> =
-                query_scalar("SELECT DISTINCT entry FROM parts WHERE state=1 LIMIT 10")
-                    .fetch_all(db)
-                    .await?;
-            return Ok(json!({"ids":ids}));
-        }
-        "cleanup" => {
-            let rows: Vec<(i64, i64)> = query_as("SELECT dest,sent FROM cleanup LIMIT 10")
-                .fetch_all(db)
-                .await?;
-            return Ok(json!({"rows":rows}));
-        }
-        "cleaned" => {
-            query("DELETE FROM cleanup WHERE dest=? AND sent=?")
-                .bind(chat)
-                .bind(num("mid")?)
-                .execute(db)
-                .await?;
-        }
-        _ => return Ok(json!({"error":"invalid"})),
+        "metrics" => return crate::health::report(db).await,
+        "check" | "save" | "deleted" => return crate::storage::handle(db, op, &r, reader).await,
+        _ => return crate::jobs::handle(db, op, &r).await,
     }
     Ok(ok)
 }

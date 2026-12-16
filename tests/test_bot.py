@@ -84,23 +84,135 @@ class Telegram(unittest.IsolatedAsyncioTestCase):
             await process(None, 1, Update(update_id=10, edited_business_message=m))
             capture.assert_awaited_once_with(None, 1, m, True, 10)
 
-    async def test_poll_skips_broken_event(self):
-        import asyncio
+    async def test_cleanup_retries_forbidden(self):
+        from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+        from aiogram.methods import DeleteMessage
 
-        from bot.main import poll
+        from bot.main import cleanup
 
         bot = AsyncMock()
-        m = message(text="test")
-        batch = [Update(update_id=i, business_message=m) for i in [3, 4]]
-        bot.get_updates.side_effect = [batch, batch, batch, asyncio.CancelledError()]
+        method = DeleteMessage(chat_id=-1, message_id=2)
+        bot.delete_message.side_effect = [
+            TelegramForbiddenError(method=method, message="Forbidden"),
+            TelegramBadRequest(method=method, message="Message to delete not found"),
+            True,
+        ]
+        with patch("bot.main.rpc", new_callable=AsyncMock) as call:
+            call.side_effect = [
+                {"rows": [(-1, 2), (-1, 3), (-1, 4)]},
+                {"first": True},
+                {},
+                {},
+            ]
+            await cleanup(bot, 1)
+            self.assertEqual(
+                [(c.args[1], c.kwargs.get("mid")) for c in call.await_args_list],
+                [
+                    ("cleanup", None),
+                    ("defer_cleanup", 2),
+                    ("cleaned", 3),
+                    ("cleaned", 4),
+                ],
+            )
+            bot.send_message.assert_awaited_once()
+
+    def test_limit_during_download(self):
+        from bot.records import LimitedWriter
+
+        out = io.BytesIO()
+        sink = LimitedWriter(out)
+        sink.size = 44_999_999
+        sink.write(b"x")
+        with self.assertRaises(ValueError):
+            sink.write(b"y")
+        self.assertEqual(out.getvalue(), b"x")
+
+    async def test_durable_receipt(self):
+        import asyncio
+
+        from bot.inbox import Work, receive
+
+        update = Update(update_id=9, business_message=message(text="test"))
+        bot = AsyncMock()
+        bot.get_updates.side_effect = [[update], asyncio.CancelledError()]
+        wake = asyncio.Event()
+        with patch("bot.inbox.rpc", new_callable=AsyncMock) as call:
+            with self.assertRaises(asyncio.CancelledError):
+                await receive(bot, 1, [], wake)
+            self.assertTrue(wake.is_set())
+            self.assertEqual(call.await_args.args, (1, "inbox_put"))
+            self.assertEqual(bot.get_updates.await_args.kwargs["offset"], 10)
+            replay = Work(50, call.await_args.kwargs["payload"])
+            self.assertEqual(replay.update_id, 50)
+            self.assertEqual(replay.original.update_id, 9)
+            self.assertEqual(replay.business_message.from_user.id, 2)
+
+    async def test_receipt_outage_retains_offset(self):
+        import asyncio
+
+        from bot.inbox import receive
+
+        update = Update(update_id=20, business_message=message(text="test"))
+        bot = AsyncMock()
+        bot.get_updates.side_effect = [
+            OSError("network"),
+            [update],
+            [update],
+            asyncio.CancelledError(),
+        ]
         with (
-            patch(
-                "bot.main.process", side_effect=[AttributeError()] * 3 + [None]
-            ) as handler,
-            patch("bot.main.select"),
-            patch("bot.main.asyncio.sleep"),
+            patch("bot.inbox.rpc", new_callable=AsyncMock) as call,
+            patch("bot.inbox.asyncio.sleep", new_callable=AsyncMock),
+        ):
+            call.side_effect = [OSError("storage"), {"ok": True}]
+            with self.assertRaises(asyncio.CancelledError):
+                await receive(bot, 1, [], asyncio.Event())
+            offsets = [c.kwargs["offset"] for c in bot.get_updates.await_args_list]
+            self.assertEqual(offsets, [None, None, None, 21])
+
+    async def test_skip_outgoing_before_inbox(self):
+        import asyncio
+
+        from bot.inbox import receive
+
+        m = message(text="outgoing")
+        m = m.model_copy(update={"from_user": m.from_user.model_copy(update={"id": 1})})
+        bot = AsyncMock()
+        bot.get_updates.side_effect = [
+            [Update(update_id=22, business_message=m)],
+            asyncio.CancelledError(),
+        ]
+        with (
+            patch("bot.inbox.settings", return_value={"dialog": False}),
+            patch("bot.inbox.rpc") as put,
         ):
             with self.assertRaises(asyncio.CancelledError):
-                await poll(bot, 1)
-        self.assertEqual(handler.await_count, 4)
-        self.assertEqual(bot.get_updates.await_args.kwargs["offset"], 5)
+                await receive(bot, 1, [], asyncio.Event())
+            put.assert_not_awaited()
+            self.assertEqual(bot.get_updates.await_args.kwargs["offset"], 23)
+
+    async def test_dialog_zip(self):
+        from bot.records import export_dialog
+
+        m = message(
+            caption="demo",
+            document=dict(
+                file_id="file", file_unique_id="stable", file_name="../../test.bin"
+            ),
+        )
+        raw = base64.b64decode(bundle(m, 3, b"synthetic"))
+
+        async def rpc(uid, op, **kw):
+            if op == "dialog" and not kw["after"]:
+                kw["download"].write(raw)
+                return {"size": len(raw), "after": 1}
+            return {}
+
+        bot = AsyncMock()
+        with patch("bot.records.rpc", rpc):
+            await export_dialog(bot, 1, 2)
+        with zipfile.ZipFile(
+            io.BytesIO(bot.send_document.await_args.args[1].data)
+        ) as z:
+            self.assertEqual(z.read("media/1.bin"), b"synthetic")
+            self.assertIn(b"demo", z.read("dialog.md"))

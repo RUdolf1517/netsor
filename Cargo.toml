@@ -18,3 +18,4 @@ rand = "0.8"
 tempfile = "3"
 zeroize = "1"
 sha2 = "0.10"
+rustix = { version = "1", features = ["fs"] }

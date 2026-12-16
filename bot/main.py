@@ -10,16 +10,15 @@ from aiogram.client.telegram import TelegramAPIServer
 from aiogram.exceptions import (
     TelegramBadRequest,
     TelegramForbiddenError,
-    TelegramNetworkError,
     TelegramRetryAfter,
-    TelegramServerError,
 )
 from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup
 
+from . import commands, health, inbox
 from .i18n import select, tr
 from .ipc import QuotaExceeded, rpc
 from .menu import command, date, group, menu
-from .records import board, capture
+from .records import attachment, board, capture
 
 UPDATES = [
     "business_connection",
@@ -88,6 +87,17 @@ async def process(bot, owner, u):
     if not m or not m.from_user:
         return
     if m.chat.type == "private":
+        if (
+            u.message
+            and m.from_user.id == owner
+            and m.text in ("/inbox", "/retrycleanup")
+        ):
+            op = "cleanup_retry" if m.text == "/retrycleanup" else "inbox_status"
+            info = await rpc(owner, op)
+            lines = [f"{state} · {count}" for state, count in info["rows"]]
+            lines.append(f"cleanup · {info['deferred']}")
+            await bot.send_message(owner, "\n".join(lines))
+            return
         if u.message:
             await menu(bot, owner, m.from_user.id, command(m.text))
     elif m.chat.type in ("group", "supergroup"):
@@ -98,149 +108,135 @@ async def process(bot, owner, u):
             await capture(bot, owner, m, bool(u.edited_message), u.update_id)
 
 
-async def poll(bot, owner):
-    # A running process is not proof of progress. Let the supervisor restart
-    # a stalled poller without acknowledging the unfinished update.
-    async with asyncio.timeout(360) as watchdog:
-        await consume(bot, owner, watchdog)
+_quota_notice = 0
 
 
-async def consume(bot, owner, watchdog):
-    offset = None
-    failed_id = None
-    attempts = 0
-    quota_notice = 0
-    while True:
-        try:
-            updates = await bot.get_updates(
-                offset=offset, timeout=25, allowed_updates=UPDATES, request_timeout=40
+async def handle_update(bot, owner, u):
+    archive = bool(
+        u.business_message
+        or u.edited_business_message
+        or u.deleted_business_messages
+        or u.business_connection
+        or (
+            (u.message or u.edited_message)
+            and (u.message or u.edited_message).chat.id < 0
+        )
+    )
+    try:
+        actor = (
+            u.callback_query.from_user
+            if u.callback_query
+            else (u.message.from_user if u.message else None)
+        )
+        if actor and (
+            u.callback_query
+            or u.message.chat.type == "private"
+            or (u.message.text or "").startswith("/")
+        ):
+            await select(actor.id, actor.language_code)
+        else:
+            await select(owner)
+        await process(bot, owner, u)
+    except QuotaExceeded:
+        global _quota_notice
+        now = asyncio.get_running_loop().time()
+        if now >= _quota_notice:
+            _quota_notice = now + 3600
+            await notify(
+                bot,
+                owner,
+                tr(
+                    "Лимит диалога 50 МиБ. Освободите место или подключите группу.",
+                    "Chat limit of 50 MiB reached. Free space or connect a group.",
+                ),
             )
-            if not updates:
-                watchdog.reschedule(asyncio.get_running_loop().time() + 360)
-            for u in updates:
-                archive = bool(
-                    u.business_message
-                    or u.edited_business_message
-                    or u.deleted_business_messages
-                    or u.business_connection
-                    or (
-                        (u.message or u.edited_message)
-                        and (u.message or u.edited_message).chat.id < 0
-                    )
-                )
-                try:
-                    actor = (
-                        u.callback_query.from_user
-                        if u.callback_query
-                        else (u.message.from_user if u.message else None)
-                    )
-                    if actor and (
-                        u.callback_query
-                        or u.message.chat.type == "private"
-                        or (u.message.text or "").startswith("/")
-                    ):
-                        await select(actor.id, actor.language_code)
-                    else:
-                        await select(owner)
-                    await process(bot, owner, u)
-                except QuotaExceeded:
-                    now = asyncio.get_running_loop().time()
-                    if now >= quota_notice:
-                        quota_notice = now + 3600
-                        await notify(
-                            bot,
-                            owner,
-                            tr(
-                                "Лимит диалога 50 МиБ. Сообщение не сохранено. Освободите место или подключите группу.",
-                                "Chat limit of 50 MiB reached. Message skipped. Free space or connect a group.",
-                            ),
-                        )
-                except TelegramRetryAfter:
-                    raise
-                except (
-                    TelegramForbiddenError,
-                    TelegramBadRequest,
-                    ValueError,
-                    PermissionError,
-                ):
-                    if archive:
-                        await notify(
-                            bot,
-                            owner,
-                            tr(
-                                "Событие недоступно или файл превышает лимит.",
-                                "Event unavailable or file too large.",
-                            ),
-                        )
-                    else:
-                        uid = (
-                            u.callback_query.from_user.id
-                            if u.callback_query
-                            else u.message.chat.id
-                        )
-                        await notify(
-                            bot,
-                            uid,
-                            tr(
-                                "Действие недоступно. Проверьте права и параметры.",
-                                "Action unavailable. Check your permissions and parameters.",
-                            ),
-                        )
-                except (
-                    OSError,
-                    RuntimeError,
-                    TelegramNetworkError,
-                    TelegramServerError,
-                ):
-                    if archive:
-                        raise
-                    logging.warning("Menu unavailable")
-                except Exception as exc:
-                    if archive:
-                        attempts = attempts + 1 if failed_id == u.update_id else 1
-                        failed_id = u.update_id
-                        logging.warning(
-                            "Update failed (%s), attempt %d",
-                            type(exc).__name__,
-                            attempts,
-                        )
-                        if attempts < 3:
-                            raise
+        raise ValueError("quota") from None
+    except TelegramRetryAfter:
+        raise
+    except (
+        TelegramForbiddenError,
+        TelegramBadRequest,
+        ValueError,
+        PermissionError,
+    ):
+        if archive:
+            await notify(
+                bot,
+                owner,
+                tr(
+                    "Событие недоступно или файл превышает лимит.",
+                    "Event unavailable or file too large.",
+                ),
+            )
+            raise ValueError("unavailable event") from None
+        else:
+            uid = (
+                u.callback_query.from_user.id if u.callback_query else u.message.chat.id
+            )
+            await notify(
+                bot,
+                uid,
+                tr(
+                    "Действие недоступно. Проверьте права и параметры.",
+                    "Action unavailable. Check your permissions and parameters.",
+                ),
+            )
+    except Exception:
+        if archive:
+            raise
+        await notify(
+            bot,
+            u.callback_query.from_user.id if u.callback_query else owner,
+            tr(
+                "Ошибка обработки. Повторите позже.",
+                "Processing failed. Try again later.",
+            ),
+        )
+
+
+def has_media(update):
+    msg = (
+        update.business_message
+        or update.edited_business_message
+        or update.message
+        or update.edited_message
+    )
+    return bool(msg and attachment(msg))
+
+
+async def poll(bot, owner):
+    await inbox.run(bot, owner, UPDATES, handle_update, has_media)
+
+
+async def cleanup(bot, owner):
+    for dest, mid in (await rpc(owner, "cleanup"))["rows"]:
+        try:
+            await bot.delete_message(dest, mid)
+        except (TelegramBadRequest, TelegramForbiddenError) as error:
+            missing = (
+                isinstance(error, TelegramBadRequest)
+                and "message to delete not found" in error.message.lower()
+            )
+            if not missing:
+                deferred = await rpc(owner, "defer_cleanup", chat=dest, mid=mid)
+                if deferred["first"]:
                     await notify(
                         bot,
-                        u.callback_query.from_user.id if u.callback_query else owner,
+                        owner,
                         tr(
-                            "Ошибка обработки. Повторите позже.",
-                            "Processing failed. Try again later.",
+                            "Удаление отложено. Проверьте права бота в архивной группе.",
+                            "Deletion deferred. Check bot permissions in the archive group.",
                         ),
                     )
-                offset = u.update_id + 1
-                watchdog.reschedule(asyncio.get_running_loop().time() + 360)
-        except TelegramRetryAfter as e:
-            watchdog.reschedule(asyncio.get_running_loop().time() + 360 + e.retry_after)
-            await asyncio.sleep(e.retry_after + 1)
-        except Exception:
-            logging.warning("Input unavailable; retry in 5s")
-            await asyncio.sleep(5)
+                continue
+        await rpc(owner, "cleaned", chat=dest, mid=mid)
 
 
 async def deliver(bot, owner, name):
     while True:
         try:
             await select(owner)
-            for dest, mid in (await rpc(owner, "cleanup"))["rows"]:
-                try:
-                    await bot.delete_message(dest, mid)
-                except (TelegramBadRequest, TelegramForbiddenError):
-                    await notify(
-                        bot,
-                        owner,
-                        tr(
-                            "Telegram не позволил удалить публикацию. Проверьте архивную группу.",
-                            "Telegram could not delete a post. Check the archive group.",
-                        ),
-                    )
-                await rpc(owner, "cleaned", chat=dest, mid=mid)
+            await cleanup(bot, owner)
             job = await rpc(owner, "next")
             if "id" not in job:
                 await asyncio.sleep(3)
@@ -317,7 +313,12 @@ async def main():
         me = await bot.get_me()
         if os.environ.get("NETSOR_MANAGED") == "1":
             Path("/var/lib/netsor-control/inbox/online").mkdir(exist_ok=True)
-        await asyncio.gather(poll(bot, owner), deliver(bot, owner, me.username))
+        await asyncio.gather(
+            poll(bot, owner),
+            deliver(bot, owner, me.username),
+            health.monitor(bot, owner),
+            commands.register(bot),
+        )
 
 
 if __name__ == "__main__":

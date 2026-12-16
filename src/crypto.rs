@@ -118,25 +118,71 @@ fn convert(key: &[u8], data: &[u8], encode: bool) -> Result<Vec<u8>> {
 const PART: usize = 3 * 1024 * 1024;
 #[cfg(test)]
 const PART: usize = 128;
-fn encode(id: &str, key: &[u8], bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
-    let hash = hex::encode(Sha256::digest(bytes));
-    let mut parts = vec![];
-    for (n, data) in bytes.chunks(PART).enumerate() {
-        let mut input =
-            format!("NETSOR1 {id} {n} {} {hash}\n", bytes.len().div_ceil(PART)).into_bytes();
-        input.extend_from_slice(data);
+pub async fn receive(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    id: &str,
+    key: &[u8],
+    input: &mut (impl tokio::io::AsyncRead + Unpin),
+    size: usize,
+) -> Result<()> {
+    use tokio::io::AsyncReadExt;
+    ensure!((1..=46 * 1024 * 1024).contains(&size));
+    let mut sha = Sha256::new();
+    let count = size.div_ceil(PART);
+    for n in 0..count {
+        let mut buf = Zeroizing::new(vec![0; PART.min(size - n * PART)]);
+        input.read_exact(&mut buf).await?;
+        sha.update(&*buf);
+        let chunk = seal(key, &format!("chunk:{id}:{n}"), &buf)?;
+        sqlx::query("INSERT INTO chunks VALUES(?,?,?)")
+            .bind(id)
+            .bind(n as i64)
+            .bind(chunk)
+            .execute(&mut **tx)
+            .await?;
+    }
+    let header = format!("{count} {}", hex::encode(sha.finalize()));
+    let manifest = seal(key, &format!("stream:{id}"), header.as_bytes())?;
+    sqlx::query("UPDATE entries SET pending=? WHERE id=?")
+        .bind(manifest)
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+fn encode(
+    id: &str,
+    key: &[u8],
+    count: usize,
+    hash: &str,
+    mut load: impl FnMut(usize) -> Result<Zeroizing<Vec<u8>>>,
+    mut store: impl FnMut(usize, Vec<u8>) -> Result<()>,
+) -> Result<()> {
+    let mut sha = Sha256::new();
+    for n in 0..count {
+        let data = load(n)?;
+        sha.update(&*data);
+        let mut input = format!("NETSOR1 {id} {n} {count} {hash}\n").into_bytes();
+        input.extend_from_slice(&data);
         let pgn = convert(key, &input, true)?;
         ensure!(convert(key, &pgn, false)? == input);
-        parts.push(pgn);
+        store(n, pgn)?;
     }
-    Ok(parts)
+    ensure!(hash == hex::encode(sha.finalize()));
+    Ok(())
 }
-pub fn decode(id: &str, key: &[u8], parts: Vec<Vec<u8>>) -> Result<Vec<u8>> {
-    let mut bytes = vec![];
+pub fn decode(
+    id: &str,
+    key: &[u8],
+    count: usize,
+    mut load: impl FnMut(usize) -> Result<Vec<u8>>,
+    mut output: impl std::io::Write,
+) -> Result<()> {
+    let mut sha = Sha256::new();
     let mut hash = String::new();
-    let count = parts.len();
-    for (n, pgn) in parts.iter().enumerate() {
-        let plain = convert(key, pgn, false)?;
+    for n in 0..count {
+        let plain = convert(key, &load(n)?, false)?;
         let end = plain
             .iter()
             .position(|b| *b == 10)
@@ -149,35 +195,86 @@ pub fn decode(id: &str, key: &[u8], parts: Vec<Vec<u8>>) -> Result<Vec<u8>> {
             hash = digest.into();
         }
         ensure!(hash == digest);
-        bytes.extend_from_slice(&plain[end + 1..]);
+        sha.update(&plain[end + 1..]);
+        output.write_all(&plain[end + 1..])?;
     }
-    ensure!(hash == hex::encode(Sha256::digest(&bytes)));
-    Ok(bytes)
+    ensure!(hash == hex::encode(sha.finalize()));
+    Ok(())
 }
 async fn step(pool: &SqlitePool) -> Result<bool> {
+    sqlx::query("DELETE FROM inbox WHERE state<>'pending' AND created<=unixepoch()-172800")
+        .execute(pool)
+        .await?;
     sqlx::query("DELETE FROM audit_events WHERE created<=unixepoch()-86400*(SELECT retention_days FROM settings)").execute(pool).await?;
     sqlx::query("DELETE FROM entries WHERE (dialog=0 AND deleted_at IS NULL AND created<=unixepoch()-86400) OR created<=unixepoch()-86400*(SELECT retention_days FROM settings)").execute(pool).await?;
     let Some((id,wrapped,pending))=sqlx::query_as::<_,(String,Vec<u8>,Vec<u8>)>("SELECT id,wrapped,pending FROM entries WHERE pending IS NOT NULL AND deleted_at IS NOT NULL AND retry<=unixepoch() ORDER BY rowid LIMIT 1").fetch_optional(pool).await? else{return Ok(false)};
     sqlx::query("UPDATE entries SET retry=unixepoch()+min(3600,10*(1<<min(9,failures))),failures=failures+1 WHERE id=?").bind(&id).execute(pool).await?;
+    // Pending entries cannot be delivered or restored. Discard any interrupted attempt.
+    sqlx::query("DELETE FROM parts WHERE entry=?")
+        .bind(&id)
+        .execute(pool)
+        .await?;
     let name = id.clone();
-    let parts = tokio::task::spawn_blocking(move || {
+    let db = pool.clone();
+    tokio::task::spawn_blocking(move || {
         let key = open(master()?, &name, &wrapped)?;
-        encode(&name, &key, &open(&key, &name, &pending)?)
+        let runtime = tokio::runtime::Handle::current();
+        let streamed =
+            sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM chunks WHERE entry=?)")
+                .bind(&name)
+                .fetch_one(&db);
+        let (legacy, count, hash) = if runtime.block_on(streamed)? {
+            let header = open(&key, &format!("stream:{name}"), &pending)?;
+            let (n, digest) = std::str::from_utf8(&header)?
+                .split_once(' ')
+                .ok_or(anyhow!("manifest"))?;
+            (None, n.parse()?, digest.to_owned())
+        } else {
+            let bytes = open(&key, &name, &pending)?;
+            let hash = hex::encode(Sha256::digest(&*bytes));
+            let count = bytes.len().div_ceil(PART);
+            (Some(bytes), count, hash)
+        };
+        drop(pending);
+        let load = |n: usize| {
+            if let Some(bytes) = &legacy {
+                let chunk = &bytes[n * PART..bytes.len().min((n + 1) * PART)];
+                ensure!(crate::health::available(
+                    0,
+                    chunk.len() as u64 * 18 + 65536
+                )?);
+                return Ok(Zeroizing::new(chunk.to_vec()));
+            }
+            let row = sqlx::query_scalar::<_, Vec<u8>>(
+                "SELECT payload FROM chunks WHERE entry=? AND n=?",
+            )
+            .bind(&name)
+            .bind(n as i64)
+            .fetch_one(&db);
+            let chunk = runtime.block_on(row)?;
+            ensure!(crate::health::available(
+                0,
+                chunk.len() as u64 * 18 + 65536
+            )?);
+            open(&key, &format!("chunk:{name}:{n}"), &chunk)
+        };
+        encode(&name, &key, count, &hash, load, |n, pgn| {
+            ensure!(crate::health::available(pgn.len() as u64 * 2 + 65536, 0)?);
+            let insert = sqlx::query("INSERT INTO parts(entry,n,pgn) VALUES(?,?,?)")
+                .bind(&name)
+                .bind(n as i64)
+                .bind(pgn)
+                .execute(&db);
+            tokio::runtime::Handle::current().block_on(insert)?;
+            Ok(())
+        })
     })
     .await??;
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     sqlx::query("UPDATE entries SET pending=NULL,failures=0 WHERE id=?")
         .bind(&id)
         .execute(&mut *tx)
         .await?;
-    for (n, pgn) in parts.into_iter().enumerate() {
-        sqlx::query("INSERT INTO parts(entry,n,pgn) VALUES(?,?,?)")
-            .bind(&id)
-            .bind(n as i64)
-            .bind(pgn)
-            .execute(&mut *tx)
-            .await?;
-    }
     if sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM over_quota WHERE chat=(SELECT chat FROM entries WHERE id=?))",
     )
@@ -186,6 +283,10 @@ async fn step(pool: &SqlitePool) -> Result<bool> {
     .await?
     {
         tx.rollback().await?;
+        sqlx::query("DELETE FROM parts WHERE entry=?")
+            .bind(&id)
+            .execute(pool)
+            .await?;
         sqlx::query(
             "UPDATE entries SET retry=unixepoch()+3600,failures=max(2,failures) WHERE id=?",
         )
@@ -226,11 +327,24 @@ mod tests {
     fn pgn_parts() {
         let key = random::<32>();
         let input = random::<300>();
-        let mut parts = encode("test", &key, &input).unwrap();
+        let mut parts = vec![];
+        let hash = hex::encode(Sha256::digest(input));
+        let load = |n| Ok(Zeroizing::new(input.chunks(PART).nth(n).unwrap().to_vec()));
+        encode("test", &key, 3, &hash, load, |n, part| {
+            assert_eq!(n, parts.len());
+            parts.push(part);
+            Ok(())
+        })
+        .unwrap();
         assert_eq!(parts.len(), 3);
-        assert_eq!(decode("test", &key, parts.clone()).unwrap(), input);
-        assert!(decode("test", &random::<32>(), parts.clone()).is_err());
+        let read = |key: &[u8], parts: &[Vec<u8>]| {
+            let mut out = vec![];
+            let load = |n: usize| Ok(parts[n].clone());
+            decode("test", key, parts.len(), load, &mut out).map(|_| out)
+        };
+        assert_eq!(read(&key, &parts).unwrap(), input);
+        assert!(read(&random::<32>(), &parts).is_err());
         parts.swap(0, 1);
-        assert!(decode("test", &key, parts).is_err());
+        assert!(read(&key, &parts).is_err());
     }
 }

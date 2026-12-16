@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import json
 import os
 import sqlite3
 import subprocess
@@ -53,6 +54,20 @@ class Archive(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(
                     (await rpc(1, "check", chat=-90, author=3, origin=""))["allowed"]
                 )
+                reader, writer = await asyncio.open_unix_connection(d + "/engine.sock")
+                frame = dict(
+                    user_id=1, op="save", size=1024, mid=90, revision=42, **src
+                )
+                writer.write(json.dumps(frame).encode() + b"\n")
+                self.assertTrue(json.loads(await reader.readline())["ready"])
+                writer.write(b"truncated")
+                writer.write_eof()
+                self.assertEqual(
+                    json.loads(await reader.readline())["error"], "storage"
+                )
+                writer.close()
+                await writer.wait_closed()
+                self.assertFalse((await rpc(1, "list"))["rows"])
                 payload = base64.b64encode(
                     "секрет 🔐".encode() + os.urandom(80)
                 ).decode()
@@ -73,6 +88,8 @@ class Archive(unittest.IsolatedAsyncioTestCase):
                 with sqlite3.connect(d + "/db") as con:
                     con.execute("DELETE FROM entries WHERE mid IN(99,1000)")
                 self.assertEqual((await rpc(1, "save", **data))["added"], 0)
+                duplicate = await rpc(1, "save", **data)
+                self.assertEqual(duplicate, {"id": entry, "added": 0})
                 await rpc(1, "deleted", origin="abc", chat=2, mid=3)
                 for _ in range(120):
                     job = await rpc(1, "next")
@@ -86,6 +103,36 @@ class Archive(unittest.IsolatedAsyncioTestCase):
                     await rpc(2, "restore", id=entry)
                 await rpc(1, "grant", chat=2, target=2, on=True)
                 self.assertEqual((await rpc(2, "restore", id=entry))["data"], payload)
+                from bot import recovery
+
+                with patch.dict(os.environ, NETSOR_ENGINE="target/debug/netsor-engine"):
+                    root = Path(d) / "backups"
+                    snapshot = recovery.backup(Path(d) / "db", root, 1)
+                    copy = recovery.backup(Path(d) / "db", root, 1)
+                    self.assertFalse(snapshot.exists())
+                    self.assertIn(entry, recovery.verify(copy)["records"])
+                    export = Path(d) / "recovered"
+                    recovery.restore(copy, entry, export)
+                    self.assertEqual(export.read_bytes(), base64.b64decode(payload))
+                    (copy / "archive.db").unlink()
+                    parts = Path(d) / "parts"
+                    parts.mkdir()
+                    out = Path(d) / "external"
+                    with self.assertRaisesRegex(ValueError, "missing part"):
+                        recovery.restore(copy, entry, out, parts)
+                    part = parts / f"{entry}-1.pgn"
+                    part.write_bytes(b"corrupt")
+                    with self.assertRaisesRegex(ValueError, "corrupt"):
+                        recovery.restore(copy, entry, out, parts)
+                    self.assertFalse(out.exists())
+                    part.write_bytes(base64.b64decode(job["data"]))
+                    recovery.restore(copy, entry, out, parts)
+                    self.assertEqual(out.read_bytes(), export.read_bytes())
+                    wrong = Path(d) / "wrong"
+                    wrong.write_bytes(os.urandom(32))
+                    with patch.dict(os.environ, NETSOR_MASTER_KEY_FILE=str(wrong)):
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            recovery.manifest(copy)
                 await rpc(1, "ack", id=entry, n=0, mid=100)
                 await rpc(1, "graphic", id=entry, chat=-123, mid=101)
                 with sqlite3.connect(d + "/db") as con:
@@ -98,6 +145,18 @@ class Archive(unittest.IsolatedAsyncioTestCase):
                     sorted((await rpc(1, "cleanup"))["rows"]),
                     [[-123, 100], [-123, 101]],
                 )
+                item = dict(chat=-123, mid=100)
+                self.assertTrue((await rpc(1, "defer_cleanup", **item))["first"])
+                self.assertEqual((await rpc(1, "cleanup"))["rows"], [[-123, 101]])
+                with sqlite3.connect(d + "/db") as con:
+                    con.execute("UPDATE cleanup_retry SET due=0")
+                self.assertIn([-123, 100], (await rpc(1, "cleanup"))["rows"])
+                self.assertFalse((await rpc(1, "defer_cleanup", **item))["first"])
+                await rpc(1, "cleaned", **item)
+                with sqlite3.connect(d + "/db") as con:
+                    self.assertIsNone(
+                        con.execute("SELECT * FROM cleanup_retry").fetchone()
+                    )
                 from unittest.mock import AsyncMock
 
                 from aiogram.types import Update
@@ -216,6 +275,8 @@ class Archive(unittest.IsolatedAsyncioTestCase):
                 await rpc(1, "pin_set", code="620457")
                 await rpc(1, "lock")
                 with self.assertRaises(PermissionError):
+                    await rpc(1, "metrics")
+                with self.assertRaises(PermissionError):
                     await rpc(1, "list")
                 with self.assertRaises(PermissionError):
                     await rpc(1, "restore", id=items[0][0])
@@ -296,6 +357,15 @@ class Archive(unittest.IsolatedAsyncioTestCase):
                     await proc.wait()
 
             first = await boot()
+            item = dict(update_id=77, payload='{"text":"inbox canary"}')
+            await rpc(1, "inbox_put", **item)
+            await rpc(1, "inbox_put", **item)
+            with self.assertRaises(PermissionError):
+                await rpc(2, "inbox_read")
+            self.assertEqual(len((await rpc(1, "inbox_read"))["events"]), 1)
+            with sqlite3.connect(d + "/db") as con:
+                raw = con.execute("SELECT payload FROM inbox").fetchone()[0]
+                self.assertNotIn(b"inbox canary", raw)
             codec.unlink()
             await rpc(1, "connect", origin="test")
             await rpc(1, "destination", chat=-1)
@@ -325,6 +395,22 @@ class Archive(unittest.IsolatedAsyncioTestCase):
                 for file in Path(d).glob("db*"):
                     self.assertNotIn(secret, file.read_bytes())
                 await stop(first)
+                con.execute("UPDATE entries SET retry=strftime('%s','now')+600")
+                con.execute(
+                    "INSERT INTO parts(entry,n,pgn) SELECT id,0,x'01' FROM entries"
+                )
+                con.commit()
+                codec.symlink_to(BIN)
+                paused = await boot()
+                [(seq, payload)] = (await rpc(1, "inbox_read"))["events"]
+                self.assertEqual(payload, item["payload"])
+                self.assertTrue((await rpc(1, "inbox_claim", seq=seq))["claimed"])
+                self.assertFalse((await rpc(1, "inbox_claim", seq=seq))["claimed"])
+                await rpc(1, "inbox_done", seq=seq)
+                self.assertFalse((await rpc(1, "inbox_read"))["events"])
+                self.assertNotIn("data", await rpc(1, "next"))
+                await stop(paused)
+                codec.unlink()
                 con.execute("UPDATE entries SET retry=0")
             codec.symlink_to(BIN)
             await boot()

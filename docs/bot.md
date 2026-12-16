@@ -6,10 +6,23 @@ Use the private chat with the bot for controls. NETSOR follows your Telegram lan
 
 | Command | Where | Effect |
 | --- | --- | --- |
+| `/help` | Private | Show user commands with argument hints |
+| `/archive` | Private | Browse records visible to you |
+| `/deleted` | Private | Filter by deleted messages |
+| `/media` | Private | Show records with attachments |
+| `/calendar` | Private | Pick a UTC date |
+| `/history ID` | Private | Show versions using the 24-character record ID from /archive |
+| `/id` | Private | Show your numeric Telegram ID |
+| `/privacy` | Private | Learn about collection, withdrawal and erasure |
 | `/start` | Private | Home and one-time owner activation for all available private Business chats |
 | `/security` | Private | Optional six-digit PIN, permissions and owner activity log |
 | `/lock` | Private | Lock PIN-protected access immediately |
 | `/language` | Private | Switch English and Russian |
+| `/inbox` | Owner, private | Queue outcomes and deferred deletion count |
+| `/retrycleanup` | Owner, private | Retry deferred group deletions |
+| `/health` | Owner, private | Database and WAL size, free disk, engine RSS and verified backup time |
+| `/queue` | Owner, private | Inbox, oldest pending record, throughput, failed jobs, delivery and cleanup |
+| `/diagnostics` | Owner, private | Engine version, RPC compatibility, codec and error counters |
 | `/server` | Owner, private | Review versions, install a prepared update or restart NETSOR |
 | `/find ID` | Private | Open an accessible record |
 | `/date YYYY-MM-DD` | Private | Filter by archive date in UTC |
@@ -22,6 +35,8 @@ Use the private chat with the bot for controls. NETSOR follows your Telegram lan
 | `/threshold 2000` | Owner, private | Set Markdown threshold to 1–100000 characters |
 | `/grant USER_ID CHAT_ID` | Owner, private | Allow decryption of deleted records from one chat |
 | `/revoke USER_ID CHAT_ID` | Owner, private | Remove the grant |
+
+The bot syncs private command descriptions at startup in English and Russian. Telegram selects the menu language. Use /language for bot replies. The archive filters respect existing access rights.
 
 Set CHAT_ID to 0 to manage the group administrator role. The role alone grants no decryption or server permissions. A group operator must also be a Telegram administrator of the group. Grant the bot sufficient visibility to verify administrators and receive ordinary group messages.
 
@@ -45,4 +60,4 @@ Default capture ignores outgoing messages. Each eligible incoming message occupi
 
 This single-owner installation has one destination. Without a destination each ordinary private chat has 50 MiB for encrypted payloads and wrapped keys, including temporary data. Administrators are exempt. Setting a destination removes this limit installation-wide. Local copies remain necessary for recovery. SQLite indexes, reusable pages, WAL, snapshots and working memory are outside this quota. New records over quota are rejected. If PGN expansion exceeds quota, the encrypted original stays queued for hourly retry until space becomes available or retention expires.
 
-The poller retries unexpected handler errors three times before skipping the event. Network and storage outages are retried without advancing the archive offset. A six-minute progress timeout lets Docker or systemd restart the poller. This cannot recover updates that have expired on Telegram.
+The poller retries unexpected handler errors up to five times before skipping the event. The receiver retains the Telegram offset until encrypted inbox storage succeeds. A six-minute progress timeout lets Docker or systemd restart the poller. This cannot recover updates that have expired on Telegram.
