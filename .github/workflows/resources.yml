@@ -20,4 +20,21 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - run: scripts/codec-source.sh && docker build -t netsor:bench .
-      - run: scripts/bench-container.sh netsor:bench ${{ matrix.memory }} ${{ matrix.workload }}
+      - name: Run isolated workload
+        shell: bash
+        run: |
+          scripts/bench-container.sh netsor:bench ${{ matrix.memory }} ${{ matrix.workload }} | tee metrics.log
+      - name: Publish measurements
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### ${{ matrix.workload }} · ${{ matrix.memory }} · ${{ job.status }}"
+            echo '~~~text'
+            if [[ -s metrics.log ]]; then
+              cat metrics.log
+            else
+              echo 'No measurements recorded. Check the build and container logs.'
+            fi
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"

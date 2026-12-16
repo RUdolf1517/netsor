@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import json
 import os
 import resource
 import tempfile
@@ -60,8 +61,17 @@ async def benchmark(d):
             await rpc(1, "restore", id=result["id"], stream=True, download=out)
             if hashlib.file_digest(out, "sha256").digest() != expected:
                 raise RuntimeError("digest mismatch")
-        print("elapsed seconds", time.monotonic() - start)
-        print("database bytes", (d / "db").stat().st_size)
+        elapsed = time.monotonic() - start
+        print(
+            json.dumps(
+                {
+                    "verified_archive_bytes": size,
+                    "seconds": elapsed,
+                    "bytes_per_second": size / elapsed,
+                    "database_bytes": (d / "db").stat().st_size,
+                }
+            )
+        )
     finally:
         if engine.returncode is None:
             engine.terminate()

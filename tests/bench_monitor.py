@@ -29,12 +29,19 @@ def main():
         except OSError:
             pass
         time.sleep(0.1)
+    peak = Path("/sys/fs/cgroup/memory.peak")
+    try:
+        kernel_peak = int(peak.read_text())
+    except (OSError, ValueError):
+        kernel_peak = None
     print(
         json.dumps(
             {
                 "sampled_total_rss_kib": rss,
                 "sampled_cgroup_bytes": memory,
                 "scratch_peak_bytes": disk,
+                "kernel_cgroup_peak_bytes": kernel_peak,
+                "workload_exit_code": task.returncode,
             }
         )
     )
