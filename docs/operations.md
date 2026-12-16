@@ -127,6 +127,17 @@ Connection changes and chat timers preserve ordering. Investigate stalled
 barriers promptly. Normal archive jobs stop after five processing errors.
 Permanent unavailable events are marked failed immediately. RetryAfter delays
 are respected separately. The owner can inspect counts with /inbox.
+
+For a failed Business deletion notification, open **Server → Queue → Incoming events**
+or send `/inbox` in the private bot chat. The owner can select one of the five
+oldest retryable events by UTC receipt time and sequence number, then confirm.
+Retries move to the back of the queue with the same Telegram update ID and
+original receipt time. The encrypted notification expires 48 hours after receipt.
+Manual retries cannot recover expired messages, bypass current chat permissions,
+or recover notifications discarded by older releases. The default incoming
+buffer lasts only 24 hours, so retry promptly. Use `/retrycleanup` separately
+when Telegram has refused to remove a post from the archive group.
+
 A claimed command may have run before a crash. Check its effect before
 manually repeating it. Claimed commands are never replayed automatically.
 

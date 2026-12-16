@@ -247,13 +247,17 @@ async def menu(bot, owner, uid, action="home", message_id=None):
         if not root:
             raise PermissionError
         data = await rpc(uid, "metrics")
-        return await show(health.render(op, data), health.links(), "server")
+        links = health.links()
+        if op == "queue":
+            links.append([(tr("Входящие события", "Incoming events"), "inbox")])
+        return await show(health.render(op, data), links, "server")
     if op in ("server", "prepare", "apply"):
         return await panel(uid, owner, op, args, show)
     if op == "confirm":
         op, *args = guard.consume(uid, args[0]).split(":")
     elif op in (
         "group",
+        "retrydelete",
         "dialog",
         "restore",
         "erase",
@@ -264,6 +268,49 @@ async def menu(bot, owner, uid, action="home", message_id=None):
         "enable",
     ):
         raise PermissionError
+    if op == "retrydelete" and root:
+        outcome = await rpc(uid, "inbox_retry_deletion", seq=int(args[0]))
+        return await show(
+            tr("Событие снова в очереди.", "Event queued again.")
+            if outcome["queued"]
+            else tr(
+                "Событие уже обработано или срок повтора истёк.",
+                "Already handled or expired.",
+            ),
+            back="inbox",
+        )
+    if op == "inbox" and root:
+        data = await rpc(uid, "inbox_status")
+        counts = dict(data["rows"])
+        lines = [tr("Входящие события · 48 часов", "Incoming events · 48 hours")]
+        for state, label in [
+            ("pending", tr("В очереди", "Pending")),
+            ("failed", tr("Ошибки", "Failed")),
+            ("claimed", tr("Команды без подтверждения", "Unconfirmed commands")),
+        ]:
+            lines.append(f"{label} · {counts.get(state, 0)}")
+        if data.get("stalled"):
+            created, attempts = data["stalled"]
+            lines.append(
+                tr("Первый сбойный запрос", "Oldest retrying event")
+                + f" · {date(created)} · ×{attempts}"
+            )
+        if data["deferred"]:
+            lines.append(
+                tr("Отложена очистка группы", "Group cleanup deferred")
+                + f" · {data['deferred']} · /retrycleanup"
+            )
+        rows = []
+        if data.get("deletions"):
+            lines.append(
+                tr(
+                    "\nВыберите событие удаления для повторной обработки.",
+                    "\nSelect a deletion event to retry.",
+                )
+            )
+            for seq, created in data["deletions"]:
+                rows.append([(f"↻ {date(created)} · #{seq}", f"ask:retrydelete:{seq}")])
+        return await show("\n".join(lines), rows, "queue")
     if op == "enable" and root:
         await rpc(uid, "enable")
         return await show(
@@ -403,6 +450,22 @@ async def menu(bot, owner, uid, action="home", message_id=None):
         if task not in ("erase", "restore") and not root:
             raise PermissionError
         prompt = tr("Подтвердите действие", "Confirm action")
+        if task == "retrydelete":
+            return await show(
+                tr(
+                    "Повторить обработку уведомления об удалении? Сообщение попадёт в архив, если оно ещё доступно в буфере и сбор разрешён.",
+                    "Retry this deletion notification? Recovery requires an available buffered message and current permission.",
+                ),
+                [
+                    [
+                        (
+                            tr("Повторить", "Retry"),
+                            guard.confirmation(uid, f"retrydelete:{int(args[1])}"),
+                        )
+                    ]
+                ],
+                "inbox",
+            )
         if task == "enable":
             prompt = tr(
                 "Включить архив для всех личных чатов?\n\nЯ подтверждаю, что предупредил собеседников и получил согласие на архивирование. Это относится и к новым диалогам, доступным через Telegram Business.\n\nБот не пишет от моего имени. Только тестовые данные.",
@@ -699,6 +762,8 @@ async def menu(bot, owner, uid, action="home", message_id=None):
 
 def command(text):
     cmd, *args = (text or "").split() or [""]
+    if cmd == "/inbox":
+        return "inbox"
     if cmd == "/dialogs":
         return "dialogs:0"
     if cmd in commands.SHORTCUTS:

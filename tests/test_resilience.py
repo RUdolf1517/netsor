@@ -197,3 +197,67 @@ cp in out
             )
         await self.boot()
         self.assertEqual((await rpc(1, "inbox_read"))["events"], [[1, "kept"]])
+
+    async def test_deletion_retry_after_restart(self):
+        from unittest.mock import AsyncMock
+
+        from aiogram.types import Update
+
+        from bot.main import process
+        from bot.menu import menu
+
+        await rpc(1, "save", **self.src, data=self.data)
+        event = dict(
+            deleted_business_messages=dict(
+                business_connection_id="fake",
+                chat=dict(type="private", id=2),
+                message_ids=[1],
+            )
+        )
+        payload = json.dumps(dict(update_id=77, **event))
+        await rpc(1, "inbox_put", update_id=77, payload=payload)
+        [[seq, _]] = (await rpc(1, "inbox_read"))["events"]
+        for i in range(5):
+            self.assertEqual((await rpc(1, "inbox_error", seq=seq))["failed"], i == 4)
+        await self.stop()
+        await self.boot()
+        with self.assertRaises(PermissionError):
+            await rpc(2, "inbox_retry_deletion", seq=seq)
+        await rpc(1, "inbox_put", update_id=78, payload="later")
+        bot = AsyncMock()
+        await menu(bot, 1, 1, "inbox")
+        button = bot.send_message.await_args.kwargs["reply_markup"].inline_keyboard[0][
+            0
+        ]
+        self.assertEqual(button.callback_data, f"ask:retrydelete:{seq}")
+        await menu(bot, 1, 1, button.callback_data)
+        confirm = bot.send_message.await_args.kwargs["reply_markup"].inline_keyboard[0][
+            0
+        ]
+        await menu(bot, 1, 1, confirm.callback_data)
+        self.assertFalse((await rpc(1, "inbox_retry_deletion", seq=seq))["queued"])
+        await rpc(1, "inbox_put", update_id=77, payload=payload)
+        rows = (await rpc(1, "inbox_read"))["events"]
+        self.assertEqual([r[1] for r in rows], ["later", payload])
+        await process(bot, 1, Update.model_validate_json(rows[1][1]))
+        self.assertEqual((await rpc(1, "status"))["count"], 1)
+
+    async def test_no_replay_of_controls_or_expired_events(self):
+        for uid in [10, 11]:
+            data = dict(update_id=uid, deleted_business_messages={"message_ids": [3]})
+            if uid == 10:
+                data["callback_query"] = {"data": "control"}
+            await rpc(1, "inbox_put", update_id=uid, payload=json.dumps(data))
+            [[seq, _]] = (await rpc(1, "inbox_read"))["events"]
+            await rpc(1, "inbox_error", seq=seq, permanent=True)
+            with sqlite3.connect(self.db) as db:
+                raw = db.execute(
+                    "SELECT payload FROM inbox WHERE seq=?", (seq,)
+                ).fetchone()[0]
+                if uid == 10:
+                    self.assertIsNone(raw)
+                else:
+                    self.assertNotIn(b"message_ids", raw)
+                    db.execute("UPDATE inbox SET created=0 WHERE seq=?", (seq,))
+            self.assertFalse((await rpc(1, "inbox_retry_deletion", seq=seq))["queued"])
+        self.assertEqual((await rpc(1, "inbox_status"))["deletions"], [])

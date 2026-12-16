@@ -87,16 +87,9 @@ async def process(bot, owner, u):
     if not m or not m.from_user:
         return
     if m.chat.type == "private":
-        if (
-            u.message
-            and m.from_user.id == owner
-            and m.text in ("/inbox", "/retrycleanup")
-        ):
-            op = "cleanup_retry" if m.text == "/retrycleanup" else "inbox_status"
-            info = await rpc(owner, op)
-            lines = [f"{state} · {count}" for state, count in info["rows"]]
-            lines.append(f"cleanup · {info['deferred']}")
-            await bot.send_message(owner, "\n".join(lines))
+        if u.message and m.from_user.id == owner and m.text == "/retrycleanup":
+            await rpc(owner, "cleanup_retry")
+            await menu(bot, owner, owner, "inbox")
             return
         if u.message:
             await menu(bot, owner, m.from_user.id, command(m.text))
