@@ -10,12 +10,14 @@ from aiogram.client.telegram import TelegramAPIServer
 from aiogram.exceptions import (
     TelegramBadRequest,
     TelegramForbiddenError,
+    TelegramNetworkError,
     TelegramRetryAfter,
+    TelegramServerError,
 )
 from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup
 
 from .i18n import select, tr
-from .ipc import rpc
+from .ipc import QuotaExceeded, rpc
 from .menu import command, date, group, menu
 from .records import board, capture
 
@@ -97,12 +99,24 @@ async def process(bot, owner, u):
 
 
 async def poll(bot, owner):
+    # A running process is not proof of progress. Let the supervisor restart
+    # a stalled poller without acknowledging the unfinished update.
+    async with asyncio.timeout(360) as watchdog:
+        await consume(bot, owner, watchdog)
+
+
+async def consume(bot, owner, watchdog):
     offset = None
+    failed_id = None
+    attempts = 0
+    quota_notice = 0
     while True:
         try:
             updates = await bot.get_updates(
                 offset=offset, timeout=25, allowed_updates=UPDATES, request_timeout=40
             )
+            if not updates:
+                watchdog.reschedule(asyncio.get_running_loop().time() + 360)
             for u in updates:
                 archive = bool(
                     u.business_message
@@ -129,6 +143,18 @@ async def poll(bot, owner):
                     else:
                         await select(owner)
                     await process(bot, owner, u)
+                except QuotaExceeded:
+                    now = asyncio.get_running_loop().time()
+                    if now >= quota_notice:
+                        quota_notice = now + 3600
+                        await notify(
+                            bot,
+                            owner,
+                            tr(
+                                "Лимит диалога 50 МиБ. Сообщение не сохранено. Освободите место или подключите группу.",
+                                "Chat limit of 50 MiB reached. Message skipped. Free space or connect a group.",
+                            ),
+                        )
                 except TelegramRetryAfter:
                     raise
                 except (
@@ -160,9 +186,26 @@ async def poll(bot, owner):
                                 "Action unavailable. Check your permissions and parameters.",
                             ),
                         )
-                except Exception:
+                except (
+                    OSError,
+                    RuntimeError,
+                    TelegramNetworkError,
+                    TelegramServerError,
+                ):
                     if archive:
                         raise
+                    logging.warning("Menu unavailable")
+                except Exception as exc:
+                    if archive:
+                        attempts = attempts + 1 if failed_id == u.update_id else 1
+                        failed_id = u.update_id
+                        logging.warning(
+                            "Update failed (%s), attempt %d",
+                            type(exc).__name__,
+                            attempts,
+                        )
+                        if attempts < 3:
+                            raise
                     await notify(
                         bot,
                         u.callback_query.from_user.id if u.callback_query else owner,
@@ -172,7 +215,9 @@ async def poll(bot, owner):
                         ),
                     )
                 offset = u.update_id + 1
+                watchdog.reschedule(asyncio.get_running_loop().time() + 360)
         except TelegramRetryAfter as e:
+            watchdog.reschedule(asyncio.get_running_loop().time() + 360 + e.retry_after)
             await asyncio.sleep(e.retry_after + 1)
         except Exception:
             logging.warning("Input unavailable; retry in 5s")

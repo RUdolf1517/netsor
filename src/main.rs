@@ -39,7 +39,7 @@ async fn execute(pool: &SqlitePool, owner: u64, line: &str) -> Result<Value, sql
             return Ok(json!({"error":"denied"}));
         }
         let valid = match name.as_str() {
-            "graphics" | "deletions" | "edits" | "media" => matches!(v, 0 | 1),
+            "graphics" | "deletions" | "dialog" | "media" => matches!(v, 0 | 1),
             "retention_days" => (1..=3650).contains(&v),
             "markdown_threshold" => (1..=100000).contains(&v),
             _ => false,
@@ -53,9 +53,9 @@ async fn execute(pool: &SqlitePool, owner: u64, line: &str) -> Result<Value, sql
             .execute(pool)
             .await?;
     }
-    let (graphics,edits,deletions,media,retention_days,markdown_threshold):(bool,bool,bool,bool,i64,i64)=sqlx::query_as("SELECT graphics,edits,deletions,media,retention_days,markdown_threshold FROM settings WHERE id=1").fetch_one(pool).await?;
+    let (graphics,dialog,deletions,media,retention_days,markdown_threshold):(bool,bool,bool,bool,i64,i64)=sqlx::query_as("SELECT graphics,dialog,deletions,media,retention_days,markdown_threshold FROM settings WHERE id=1").fetch_one(pool).await?;
     Ok(
-        json!({ "graphics":graphics,"edits":edits,"deletions":deletions,"media":media,"retention_days":retention_days,"markdown_threshold":markdown_threshold }),
+        json!({ "graphics":graphics,"dialog":dialog,"deletions":deletions,"media":media,"retention_days":retention_days,"markdown_threshold":markdown_threshold }),
     )
 }
 

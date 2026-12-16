@@ -8,16 +8,26 @@ from . import guard, panels
 from .i18n import select, tr
 from .ipc import rpc, settings
 from .maintenance import panel
-from .records import restore
+from .records import export_dialog, restore
 
 _restores = {}
 
 
-async def send_restored(bot, uid, key):
+async def send_restored(bot, uid, key, dialog=False):
     try:
+        if dialog:
+            return await export_dialog(bot, uid, int(key))
         await restore(bot, uid, key)
     except Exception as exc:
         try:
+            if isinstance(exc, OverflowError):
+                return await bot.send_message(
+                    uid,
+                    tr(
+                        "Диалог превышает лимит файла Telegram.",
+                        "Dialog exceeds the Telegram file limit.",
+                    ),
+                )
             if isinstance(exc, BlockingIOError):
                 return await bot.send_message(
                     uid,
@@ -68,7 +78,7 @@ def flags():
     return {
         "graphics": tr("♟ Шахматная графика", "♟ Chess diagrams"),
         "deletions": tr("🗑 Удаления", "🗑 Deletions"),
-        "edits": tr("✏️ Изменения", "✏️ Edits"),
+        "dialog": tr("📚 Полные диалоги", "📚 Full dialogs"),
         "media": tr("📎 Медиа", "📎 Media"),
     }
 
@@ -203,6 +213,7 @@ async def menu(bot, owner, uid, action="home", message_id=None):
         op, *args = guard.consume(uid, args[0]).split(":")
     elif op in (
         "group",
+        "dialog",
         "restore",
         "erase",
         "grant",
@@ -371,6 +382,11 @@ async def menu(bot, owner, uid, action="home", message_id=None):
                         else tr("выключить?", "turn off?")
                     )
                 )
+                if args[1] == "dialog" and args[2] == "1":
+                    prompt += tr(
+                        "\nС этого момента сохраняются обе стороны всех включённых диалогов, включая ваши сообщения и правки. Выгрузка доступна только владельцу.",
+                        "\nSave both sides of all enabled chats from now on, including your messages and edits. Only the owner can export.",
+                    )
             elif args[1] == "retention_days":
                 prompt = (
                     tr(
@@ -381,11 +397,15 @@ async def menu(bot, owner, uid, action="home", message_id=None):
                 )
             else:
                 prompt = tr("Порог Markdown — ", "Markdown threshold — ") + args[2]
-        elif task in ("erase", "restore", "retry"):
+        elif task in ("erase", "restore", "retry", "dialog"):
             prompt = (
                 {
                     "erase": tr(
                         "Удалить запись и её ключ?", "Delete the record and its key?"
+                    ),
+                    "dialog": tr(
+                        "Отправить обе стороны диалога одним открытым файлом в этот чат?",
+                        "Send both sides of this dialog as one decrypted file here?",
                     ),
                     "restore": tr(
                         "Отправить открытые данные в этот личный чат Telegram?",
@@ -405,7 +425,7 @@ async def menu(bot, owner, uid, action="home", message_id=None):
             prompt,
             [[(tr("Подтвердить", "Confirm"), guard.confirmation(uid, ":".join(args)))]],
         )
-    if op == "restore":
+    if op in ("restore", "dialog"):
         if uid in _restores or len(_restores) >= 2:
             return await show(
                 tr(
@@ -419,7 +439,9 @@ async def menu(bot, owner, uid, action="home", message_id=None):
                 "Restoration requested. Checking permissions.",
             )
         )
-        _restores[uid] = asyncio.create_task(send_restored(bot, uid, args[0]))
+        _restores[uid] = asyncio.create_task(
+            send_restored(bot, uid, args[0], op == "dialog")
+        )
         return
     if op == "erase":
         await rpc(uid, "erase", id=args[0])

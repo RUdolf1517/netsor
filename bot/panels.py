@@ -99,7 +99,6 @@ async def archive(uid, root, op, args, show):
         rows = [
             [
                 (tr("🗑 Удалённые", "🗑 Deleted"), "list:0:deleted"),
-                (tr("✏️ Изменённые", "✏️ Edited"), "list:0:edited"),
             ],
             [
                 (tr("📎 Медиа", "📎 Media"), "list:0:media"),
@@ -173,7 +172,12 @@ async def sources(uid, op, args, show):
                     if label
                     else f"{icon} {chat}",
                     link,
-                )
+                ),
+                *(
+                    [(tr("📥 Файл", "📥 Export"), f"ask:dialog:{chat}")]
+                    if op == "sources" and chat > 0
+                    else []
+                ),
             ]
         )
     page(

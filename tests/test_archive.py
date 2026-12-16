@@ -37,7 +37,7 @@ class Archive(unittest.IsolatedAsyncioTestCase):
                         break
                     await asyncio.sleep(0.05)
                 await rpc(1, "connect", origin="abc")
-                await rpc(1, "destination", chat=-123)
+
                 await rpc(1, "enable")
                 await rpc(1, "discover", origin="abc", chat=2, label="Synthetic")
                 src = dict(origin="abc", chat=2, author=2)
@@ -47,7 +47,7 @@ class Archive(unittest.IsolatedAsyncioTestCase):
                 await rpc(1, "timer", chat=2, origin="abc", on=False)
                 await rpc(1, "source", chat=-90, on=True)
                 await rpc(2, "consent", chat=-90, on=True)
-                self.assertTrue(
+                self.assertFalse(
                     (await rpc(1, "check", chat=-90, author=2, origin=""))["allowed"]
                 )
                 self.assertFalse(
@@ -57,7 +57,21 @@ class Archive(unittest.IsolatedAsyncioTestCase):
                     "секрет 🔐".encode() + os.urandom(80)
                 ).decode()
                 data = dict(**src, mid=3, revision=123, data=payload)
+                from bot.ipc import QuotaExceeded
+
+                with sqlite3.connect(d + "/db") as con:
+                    con.execute(
+                        "INSERT INTO entries(id,chat,mid,author,revision,origin,wrapped,pending,created) VALUES('filler',2,1000,2,1,'abc',x'01',zeroblob(52428799),strftime('%s','now'))"
+                    )
+                with self.assertRaises(QuotaExceeded):
+                    await rpc(1, "save", **data)
+                await rpc(1, "grant", chat=0, target=2, on=True)
+                await rpc(1, "save", **dict(data, mid=99))
+                await rpc(1, "grant", chat=0, target=2, on=False)
+                await rpc(1, "destination", chat=-123)
                 entry = (await rpc(1, "save", **data))["id"]
+                with sqlite3.connect(d + "/db") as con:
+                    con.execute("DELETE FROM entries WHERE mid IN(99,1000)")
                 self.assertEqual((await rpc(1, "save", **data))["added"], 0)
                 await rpc(1, "deleted", origin="abc", chat=2, mid=3)
                 for _ in range(120):
@@ -105,6 +119,7 @@ class Archive(unittest.IsolatedAsyncioTestCase):
                     1,
                     Update.model_validate({"update_id": 124, "business_message": msg}),
                 )
+                msg["edit_date"] = 1740000001
                 msg["text"] = "Обновлено"
                 await process(
                     bot,
@@ -113,15 +128,19 @@ class Archive(unittest.IsolatedAsyncioTestCase):
                         {"update_id": 125, "edited_business_message": msg}
                     ),
                 )
-                self.assertEqual(len((await rpc(1, "list", event="edited"))["rows"]), 2)
+                self.assertFalse((await rpc(1, "list"))["rows"])
+                self.assertFalse(
+                    (await rpc(1, "check", chat=2, origin="abc", author=1))["allowed"]
+                )
+                await rpc(1, "deleted", origin="abc", chat=2, mid=19)
                 for _ in range(120):
                     items = (await rpc(1, "list"))["rows"]
                     if all(row[4] for row in items):
                         break
                     await asyncio.sleep(0.2)
-                await restore(bot, 1, items[1][0])
+                await restore(bot, 1, items[0][0])
                 bot.send_message.assert_awaited_once_with(
-                    1, "Проверка", protect_content=True, disable_web_page_preview=True
+                    1, "Обновлено", protect_content=True, disable_web_page_preview=True
                 )
                 from bot.menu import menu
 
@@ -130,7 +149,7 @@ class Archive(unittest.IsolatedAsyncioTestCase):
                     len((await rpc(1, "list", event="deleted"))["rows"]), 1
                 )
                 self.assertEqual(
-                    len((await rpc(1, "history", id=items[0][0]))["rows"]), 2
+                    len((await rpc(1, "history", id=items[0][0]))["rows"]), 1
                 )
                 for action in [
                     "home",
@@ -159,7 +178,7 @@ class Archive(unittest.IsolatedAsyncioTestCase):
                     1,
                     Update.model_validate({"update_id": 126, "business_message": msg}),
                 )
-                self.assertEqual(len((await rpc(1, "list", chat=77))["rows"]), 1)
+                self.assertEqual(len((await rpc(1, "list", chat=77))["rows"]), 0)
                 bot.send_message.assert_not_awaited()
                 await rpc(77, "consent", chat=77, on=False)
                 await process(
@@ -167,9 +186,33 @@ class Archive(unittest.IsolatedAsyncioTestCase):
                     1,
                     Update.model_validate({"update_id": 127, "business_message": msg}),
                 )
-                self.assertEqual(len((await rpc(1, "list", chat=77))["rows"]), 1)
+                self.assertEqual(len((await rpc(1, "list", chat=77))["rows"]), 0)
                 with self.assertRaises(PermissionError):
                     await rpc(1, "source", chat=77, on=True)
+                from bot.ipc import settings
+                from bot.records import export_dialog
+
+                await settings(1, ("dialog", 1))
+                msg["chat"]["id"] = 2
+                for author in [1, 2]:
+                    msg["from"]["id"] = author
+                    msg["message_id"] = 100 + author
+                    await process(
+                        bot,
+                        1,
+                        Update.model_validate(
+                            {"update_id": 130 + author, "business_message": msg}
+                        ),
+                    )
+                with self.assertRaises(PermissionError):
+                    await rpc(2, "dialog", chat=2)
+                await export_dialog(bot, 1, 2)
+                self.assertEqual(
+                    bot.send_document.await_args.args[1]
+                    .data.decode()
+                    .count("Обновлено"),
+                    2,
+                )
                 await rpc(1, "pin_set", code="620457")
                 await rpc(1, "lock")
                 with self.assertRaises(PermissionError):

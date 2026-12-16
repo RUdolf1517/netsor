@@ -156,8 +156,8 @@ pub fn decode(id: &str, key: &[u8], parts: Vec<Vec<u8>>) -> Result<Vec<u8>> {
 }
 async fn step(pool: &SqlitePool) -> Result<bool> {
     sqlx::query("DELETE FROM audit_events WHERE created<=unixepoch()-86400*(SELECT retention_days FROM settings)").execute(pool).await?;
-    sqlx::query("DELETE FROM entries WHERE created<=unixepoch()-86400*(SELECT retention_days FROM settings)").execute(pool).await?;
-    let Some((id,wrapped,pending))=sqlx::query_as::<_,(String,Vec<u8>,Vec<u8>)>("SELECT id,wrapped,pending FROM entries WHERE pending IS NOT NULL AND retry<=unixepoch() ORDER BY rowid LIMIT 1").fetch_optional(pool).await? else{return Ok(false)};
+    sqlx::query("DELETE FROM entries WHERE (dialog=0 AND deleted_at IS NULL AND created<=unixepoch()-86400) OR created<=unixepoch()-86400*(SELECT retention_days FROM settings)").execute(pool).await?;
+    let Some((id,wrapped,pending))=sqlx::query_as::<_,(String,Vec<u8>,Vec<u8>)>("SELECT id,wrapped,pending FROM entries WHERE pending IS NOT NULL AND deleted_at IS NOT NULL AND retry<=unixepoch() ORDER BY rowid LIMIT 1").fetch_optional(pool).await? else{return Ok(false)};
     sqlx::query("UPDATE entries SET retry=unixepoch()+min(3600,10*(1<<min(9,failures))),failures=failures+1 WHERE id=?").bind(&id).execute(pool).await?;
     let name = id.clone();
     let parts = tokio::task::spawn_blocking(move || {
@@ -178,7 +178,23 @@ async fn step(pool: &SqlitePool) -> Result<bool> {
             .execute(&mut *tx)
             .await?;
     }
-    tx.commit().await?;
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM over_quota WHERE chat=(SELECT chat FROM entries WHERE id=?))",
+    )
+    .bind(&id)
+    .fetch_one(&mut *tx)
+    .await?
+    {
+        tx.rollback().await?;
+        sqlx::query(
+            "UPDATE entries SET retry=unixepoch()+3600,failures=max(2,failures) WHERE id=?",
+        )
+        .bind(&id)
+        .execute(pool)
+        .await?;
+    } else {
+        tx.commit().await?;
+    }
     Ok(true)
 }
 pub async fn worker(pool: SqlitePool) {

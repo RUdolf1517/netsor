@@ -110,7 +110,7 @@ pub async fn handle(db: &SqlitePool, owner: i64, r: Value) -> Result<Value> {
             )
             .fetch_one(db)
             .await?;
-            let (count,pending,failed,uncertain):(i64,i64,i64,i64)=query_as("SELECT count(*),count(pending),count(CASE WHEN failures>1 THEN 1 END),(SELECT count(*) FROM parts WHERE state=1) FROM entries").fetch_one(db).await?;
+            let (count,pending,failed,uncertain):(i64,i64,i64,i64)=query_as("SELECT count(*),count(pending),count(CASE WHEN failures>1 THEN 1 END),(SELECT count(*) FROM parts WHERE state=1) FROM entries WHERE deleted_at IS NOT NULL").fetch_one(db).await?;
             return Ok(if root {
                 json!({"root":true,"enabled":enabled,"admin":true,"connected":connected,"destination":destination,"count":count,"pending":pending,"failed":failed,"uncertain":uncertain,"crypto":master().is_ok()})
             } else {
@@ -163,7 +163,7 @@ pub async fn handle(db: &SqlitePool, owner: i64, r: Value) -> Result<Value> {
                         pending IS NULL,author=?1,media,
                         (?2 OR EXISTS(SELECT 1 FROM grants WHERE uid=?1 AND chat=e.chat)),
                         mid, (SELECT count(*) FROM entries v WHERE v.origin=e.origin AND v.chat=e.chat AND v.mid=e.mid AND v.rowid<=e.rowid)
-                 FROM entries e WHERE (?2 OR author=?1 OR EXISTS(SELECT 1 FROM grants WHERE uid=?1 AND chat=e.chat))
+                 FROM entries e WHERE deleted_at IS NOT NULL AND (?2 OR author=?1 OR EXISTS(SELECT 1 FROM grants WHERE uid=?1 AND chat=e.chat))
                  AND created>unixepoch()-86400*(SELECT retention_days FROM settings)
                  AND (?3=0 OR chat=?3)
                  AND (?4='' OR event=?4 OR (?4='deleted' AND deleted_at IS NOT NULL))
@@ -194,7 +194,7 @@ pub async fn handle(db: &SqlitePool, owner: i64, r: Value) -> Result<Value> {
         }
         "restore" => {
             let id = text("id")?.to_owned();
-            let Some(wrapped)=query_scalar::<_,Vec<u8>>("SELECT wrapped FROM entries WHERE id=? AND pending IS NULL AND (? OR EXISTS(SELECT 1 FROM grants g WHERE g.uid=? AND g.chat=entries.chat))").bind(&id).bind(root).bind(uid).fetch_optional(db).await? else{return Ok(denied)};
+            let Some(wrapped)=query_scalar::<_,Vec<u8>>("SELECT wrapped FROM entries WHERE id=? AND deleted_at IS NOT NULL AND pending IS NULL AND (? OR EXISTS(SELECT 1 FROM grants g WHERE g.uid=? AND g.chat=entries.chat))").bind(&id).bind(root).bind(uid).fetch_optional(db).await? else{return Ok(denied)};
             if !security::reserve_restore(db, uid).await? {
                 return Ok(json!({"error":"limited"}));
             }
@@ -227,13 +227,44 @@ pub async fn handle(db: &SqlitePool, owner: i64, r: Value) -> Result<Value> {
                 .await?;
             tx.commit().await?;
         }
+        "dialog" => {
+            ensure!(chat > 0);
+            if !security::unlocked(db, uid).await? {
+                return Ok(denied);
+            }
+            let after = num("after").unwrap_or(0);
+            if after == 0 && !security::reserve_restore(db, uid).await? {
+                return Ok(json!({"error":"limited"}));
+            }
+            type DialogRow = (i64, String, Vec<u8>, Option<Vec<u8>>);
+            let row:Option<DialogRow>=query_as("SELECT rowid,id,wrapped,pending FROM entries
+                WHERE chat=? AND dialog AND rowid>? AND created>unixepoch()-86400*(SELECT retention_days FROM settings)
+                ORDER BY rowid LIMIT 1").bind(chat).bind(after).fetch_optional(db).await?;
+            let Some((cursor, id, wrapped, pending)) = row else {
+                return Ok(ok);
+            };
+            let key = open(master()?, &id, &wrapped)?;
+            let data = if let Some(bytes) = pending {
+                open(&key, &id, &bytes)?.to_vec()
+            } else {
+                let parts = query_scalar("SELECT pgn FROM parts WHERE entry=? ORDER BY n")
+                    .bind(&id)
+                    .fetch_all(db)
+                    .await?;
+                tokio::task::spawn_blocking(move || decode(&id, &key, parts)).await??
+            };
+            if !security::unlocked(db, uid).await? {
+                return Ok(denied);
+            }
+            return Ok(json!({"after":cursor,"data":B64.encode(data)}));
+        }
         "overview" => {
             let (total,active,size,media):(i64,i64,i64,i64)=query_as(
                 "SELECT (SELECT count(*) FROM sources WHERE active AND timed=0 AND (chat<0 OR (SELECT attested_at FROM config) IS NOT NULL)
                     AND chat IS NOT (SELECT destination FROM config)),
                     (SELECT count(*) FROM pins),
                     (SELECT page_count FROM pragma_page_count)*(SELECT page_size FROM pragma_page_size),
-                    (SELECT count(*) FROM entries WHERE media)").fetch_one(db).await?;
+                    (SELECT count(*) FROM entries WHERE deleted_at IS NOT NULL AND media)").fetch_one(db).await?;
             return Ok(json!({"sources":total,"pins":active,"bytes":size,"media":media}));
         }
         "audit" => {
@@ -335,22 +366,32 @@ pub async fn handle(db: &SqlitePool, owner: i64, r: Value) -> Result<Value> {
         "check" | "save" | "deleted" => {
             let origin = text("origin")?;
             let author = num("author").unwrap_or(0);
-            let allowed:bool=query_scalar("SELECT EXISTS(SELECT 1 FROM sources s,config c WHERE s.chat=? AND active AND timed=0 AND s.chat IS NOT destination AND ((s.chat>0 AND NOT EXISTS(SELECT 1 FROM withdrawals WHERE chat=s.chat) AND c.attested_at IS NOT NULL AND c.connection=? AND ? IN(s.chat,c.owner)) OR (s.chat<0 AND ?='' AND EXISTS(SELECT 1 FROM authors WHERE chat=s.chat AND uid=?))))").bind(chat).bind(origin).bind(if op=="deleted"{chat}else{author}).bind(origin).bind(author).fetch_one(db).await?;
+            let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+            let dialog: bool = query_scalar("SELECT dialog FROM settings")
+                .fetch_one(&mut *tx)
+                .await?;
+            let allowed:bool=query_scalar("SELECT EXISTS(
+                SELECT 1 FROM sources s,config c,settings t WHERE s.chat=?1 AND active AND timed=0
+                AND s.chat>0 AND s.chat<>c.owner AND NOT EXISTS(SELECT 1 FROM withdrawals WHERE chat=s.chat)
+                AND c.attested_at IS NOT NULL AND c.connection=?2
+                AND ((?3=s.chat AND (t.deletions OR t.dialog)) OR (?3=c.owner AND t.dialog)))")
+                .bind(chat).bind(origin).bind(if op=="deleted"{chat}else{author}).fetch_one(&mut *tx).await?;
             if !allowed || op == "check" {
                 return Ok(json!({"allowed":allowed}));
             }
             let mid = num("mid")?;
             if op == "deleted" {
                 query(
-                    "UPDATE entries SET deleted_at=unixepoch(),event=coalesce(event,'deleted')
+                    "UPDATE entries SET deleted_at=unixepoch(),created=unixepoch(),event='deleted'
                     WHERE rowid=(SELECT max(rowid) FROM entries WHERE chat=? AND mid=? AND origin=?)
-                    AND deleted_at IS NULL AND (SELECT deletions FROM settings)",
+                    AND author=chat AND deleted_at IS NULL AND (dialog OR created>unixepoch()-86400) AND (SELECT deletions FROM settings)",
                 )
                 .bind(chat)
                 .bind(mid)
                 .bind(origin)
-                .execute(db)
+                .execute(&mut *tx)
                 .await?;
+                tx.commit().await?;
             } else {
                 let id = hex::encode(random::<12>());
                 let key = Zeroizing::new(random::<32>());
@@ -358,29 +399,29 @@ pub async fn handle(db: &SqlitePool, owner: i64, r: Value) -> Result<Value> {
                 ensure!(!bytes.is_empty() && bytes.len() <= 46 * 1024 * 1024);
                 let wrapped = seal(master()?, &id, &key[..])?;
                 let pending = seal(&key[..], &id, &bytes)?;
-                let mut tx = db.begin().await?;
-                let added=query("INSERT INTO entries(id,chat,mid,author,revision,origin,wrapped,pending,media) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(origin,chat,mid,revision) DO NOTHING").bind(&id).bind(chat).bind(mid).bind(author).bind(num("revision")?).bind(origin).bind(wrapped).bind(pending).bind(r["media"]==true).execute(&mut *tx).await?.rows_affected();
-                if added > 0 && r["edited"] == true {
-                    let edits: bool = query_scalar("SELECT edits FROM settings")
-                        .fetch_one(&mut *tx)
-                        .await?;
-                    let sql = if edits {
-                        "UPDATE entries SET event='edited' WHERE chat=? AND mid=? AND origin=? AND event IS NULL"
-                    } else {
-                        "DELETE FROM entries WHERE chat=? AND mid=? AND origin=? AND id<>? AND event IS NULL"
-                    };
-                    let mut q = query(sql).bind(chat).bind(mid).bind(origin);
-                    if !edits {
-                        q = q.bind(&id);
+                if query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM entries WHERE chat=? AND mid=? AND origin=? AND deleted_at IS NOT NULL)").bind(chat).bind(mid).bind(origin).fetch_one(&mut *tx).await? {
+                    return Ok(json!({"added":0}));
+                }
+                let added=query("INSERT INTO entries(id,chat,mid,author,revision,origin,wrapped,pending,media,dialog) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(origin,chat,mid,revision) DO NOTHING").bind(&id).bind(chat).bind(mid).bind(author).bind(num("revision")?).bind(origin).bind(wrapped).bind(pending).bind(r["media"]==true).bind(dialog).execute(&mut *tx).await?.rows_affected();
+                if added > 0 {
+                    query("DELETE FROM entries WHERE chat=? AND mid=? AND origin=? AND id<>? AND deleted_at IS NULL AND dialog=0")
+                        .bind(chat).bind(mid).bind(origin).bind(&id).execute(&mut *tx).await?;
+                    if query_scalar::<_, bool>(
+                        "SELECT EXISTS(SELECT 1 FROM over_quota WHERE chat=?)",
+                    )
+                    .bind(chat)
+                    .fetch_one(&mut *tx)
+                    .await?
+                    {
+                        return Ok(json!({"error":"quota"}));
                     }
-                    q.execute(&mut *tx).await?;
                 }
                 tx.commit().await?;
                 return Ok(json!({"id":id,"added":added}));
             }
         }
         "next" => {
-            let row:Option<(String,i64,i64,Vec<u8>,i64,bool)>=query_as("SELECT entry,n,destination,pgn,created,graphics FROM parts p JOIN entries e ON p.entry=e.id CROSS JOIN config CROSS JOIN settings WHERE state=0 AND created>unixepoch()-86400*retention_days AND event IS NOT NULL AND destination IS NOT NULL ORDER BY p.rowid LIMIT 1").fetch_optional(db).await?;
+            let row:Option<(String,i64,i64,Vec<u8>,i64,bool)>=query_as("SELECT entry,n,destination,pgn,created,graphics FROM parts p JOIN entries e ON p.entry=e.id CROSS JOIN config CROSS JOIN settings WHERE state=0 AND created>unixepoch()-86400*retention_days AND deleted_at IS NOT NULL AND destination IS NOT NULL ORDER BY p.rowid LIMIT 1").fetch_optional(db).await?;
             if let Some((id, n, dest, bytes, created, graphics)) = row {
                 let res =
                     query("UPDATE parts SET state=1,dest=? WHERE entry=? AND n=? AND state=0")

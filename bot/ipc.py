@@ -6,10 +6,16 @@ import os
 from pathlib import Path
 
 
+class QuotaExceeded(Exception):
+    pass
+
+
 async def request(**fields) -> dict:
     socket = Path(os.environ["NETSOR_RUNTIME_DIR"]) / "engine.sock"
     request = json.dumps(fields).encode()
-    async with asyncio.timeout(10810):
+    async with asyncio.timeout(
+        10810 if fields.get("op") in ("dialog", "restore") else 60
+    ):
         reader, writer = await asyncio.open_unix_connection(socket, limit=66000000)
         try:
             writer.write(request + b"\n")
@@ -19,6 +25,8 @@ async def request(**fields) -> dict:
             writer.close()
             await writer.wait_closed()
     match result.get("error"):
+        case "quota":
+            raise QuotaExceeded
         case "limited":
             raise BlockingIOError("restore request limit")
         case "denied":

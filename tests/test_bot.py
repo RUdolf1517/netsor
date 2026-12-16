@@ -83,3 +83,24 @@ class Telegram(unittest.IsolatedAsyncioTestCase):
             m = message(text="test")
             await process(None, 1, Update(update_id=10, edited_business_message=m))
             capture.assert_awaited_once_with(None, 1, m, True, 10)
+
+    async def test_poll_skips_broken_event(self):
+        import asyncio
+
+        from bot.main import poll
+
+        bot = AsyncMock()
+        m = message(text="test")
+        batch = [Update(update_id=i, business_message=m) for i in [3, 4]]
+        bot.get_updates.side_effect = [batch, batch, batch, asyncio.CancelledError()]
+        with (
+            patch(
+                "bot.main.process", side_effect=[AttributeError()] * 3 + [None]
+            ) as handler,
+            patch("bot.main.select"),
+            patch("bot.main.asyncio.sleep"),
+        ):
+            with self.assertRaises(asyncio.CancelledError):
+                await poll(bot, 1)
+        self.assertEqual(handler.await_count, 4)
+        self.assertEqual(bot.get_updates.await_args.kwargs["offset"], 5)

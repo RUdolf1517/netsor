@@ -33,6 +33,7 @@ async def smoke():
                 data=base64.b64encode(b"NETSOR test").decode()
                 entry=await rpc(1,"save",chat=2,author=2,mid=1,revision=1,
                                 origin="synthetic",data=data)
+                await rpc(1,"deleted",origin="synthetic",chat=2,mid=1)
                 while (await rpc(1,"status"))["pending"]:
                     await asyncio.sleep(.25)
                 assert (await rpc(1,"restore",id=entry["id"]))["data"]==data

@@ -2,6 +2,7 @@ import base64
 import io
 import json
 import zipfile
+from datetime import UTC, datetime
 from pathlib import Path
 
 from aiogram.types import BufferedInputFile
@@ -67,7 +68,13 @@ def bundle(m, threshold, media=None):
         name=m.from_user.full_name,
         message=m.message_id,
         date=m.date.isoformat(),
-        edited=m.edit_date.isoformat() if m.edit_date else None,
+        edited=(
+            m.edit_date
+            if isinstance(m.edit_date, datetime)
+            else datetime.fromtimestamp(m.edit_date, UTC)
+        ).isoformat()
+        if m.edit_date
+        else None,
         group=m.media_group_id,
         kind=m.content_type,
         text=text,
@@ -83,12 +90,12 @@ def bundle(m, threshold, media=None):
         f"# NETSOR · {m.message_id}\n\n- Chat {meta['chat_name']} ({m.chat.id})\n- Author {meta['name']} ({meta['author']})\n- Time {meta['date']}\n- Version {meta['edited'] or meta['date']}\n\n{m.md_text if text else ''}\n",
     )
     buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as z:
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as z:
         z.writestr("metadata.json", json.dumps(meta, ensure_ascii=False))
         if len(text) >= threshold:
             z.writestr("message.md", body)
         if media is not None:
-            z.writestr("media", media)
+            z.writestr("media", media, compress_type=zipfile.ZIP_STORED)
     return base64.b64encode(buf.getvalue()).decode()
 
 
@@ -123,7 +130,7 @@ async def capture(bot, owner, m, edited, revision):
         if details.message_auto_delete_time or details.has_protected_content:
             return
     cfg = await settings(owner)
-    if not (cfg["deletions"] or cfg["edits"]):
+    if not (cfg["deletions"] or cfg["dialog"]):
         return
     media = None
     file = attachment(m)
@@ -197,3 +204,51 @@ def board(pgn):
         if i == 23:
             break
     return cairosvg.svg2png(bytestring=chess.svg.board(pos, size=320).encode())
+
+
+async def export_dialog(bot, uid, chat):
+    cursor = 0
+    body = io.BytesIO()
+    out = io.BytesIO()
+    media = False
+    limit = 49_000_000
+    with zipfile.ZipFile(out, "w") as archive:
+        while True:
+            row = await rpc(uid, "dialog", chat=chat, after=cursor)
+            if "data" not in row:
+                break
+            cursor = row["after"]
+            with zipfile.ZipFile(io.BytesIO(base64.b64decode(row.pop("data")))) as z:
+                m = json.loads(z.read("metadata.json"))
+                body.write(
+                    f"## {m['edited'] or m['date']} · {m['name']} ({m['author']}) · #{m['message']}\n\n{m['text']}\n\n".encode()
+                )
+                if "media" in z.namelist():
+                    media = True
+                    suffix = Path(m["filename"] or "").suffix
+                    if not suffix[1:].isalnum() or len(suffix) > 12:
+                        suffix = ".bin"
+                    name = f"media/{cursor}{suffix}"
+                    body.write(f"[{m['kind']}]({name})\n\n".encode())
+                    archive.writestr(name, z.read("media"))
+            if out.tell() + body.tell() > limit:
+                raise OverflowError
+        if not cursor:
+            return await bot.send_message(
+                uid,
+                tr(
+                    "В режиме полного диалога ещё нет сообщений.",
+                    "No messages captured in full dialog mode yet.",
+                ),
+            )
+        if media:
+            archive.writestr("dialog.md", body.getvalue())
+    raw = (out if media else body).getvalue()
+    if len(raw) > limit:
+        raise OverflowError
+    await rpc(uid, "interactive")
+    await bot.send_document(
+        uid,
+        BufferedInputFile(raw, filename=f"dialog-{chat}." + ("zip" if media else "md")),
+        protect_content=True,
+    )

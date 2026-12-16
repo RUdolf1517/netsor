@@ -4,7 +4,7 @@
 
 **A self-hosted message archive for Telegram Business**
 
-Save message versions and attachments. Restore them privately.<br>
+Recover deleted incoming messages. Export two-sided conversations on request.<br>
 Your archive group receives encrypted chess games in PGN files.
 
 [![CI](https://github.com/RUdolf1517/netsor/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/RUdolf1517/netsor/actions/workflows/ci.yml)
@@ -51,10 +51,14 @@ Both commands run code from `main` and use elevated privileges for deployment. [
 
 | In the bot | What you can do |
 | --- | --- |
-| 📦 **Archive** | Find previous versions by date, chat or ID. Restore Markdown and media privately. |
+| 📦 **Archive** | Find deleted incoming messages by date, chat or ID. Restore Markdown and media privately. |
 | 🔐 **Security** | Grant or revoke decryption access per chat. Authors can delete their own records. |
 | ⚙️ **Settings** | Set retention, Markdown threshold and optional chess diagrams. |
 | 🌐 **Language** | Switch between English and Russian with `/language`. |
+
+By default NETSOR ignores outgoing messages and keeps incoming messages in an encrypted 24-hour buffer. Only the last version received before a reported deletion enters the archive. Telegram does not identify who pressed Delete.
+
+Enable **Settings → Full dialogs** to retain both sides from then on. Choose **Settings → Chats and groups → Export** beside a chat for a single Markdown file or ZIP with attachments. See [storage limits and retention](docs/bot.md#storage).
 
 Only messages received before deletion can be recovered. Telegram does not provide a general deletion feed for ordinary groups. View-once and self-destructing content are excluded.
 

@@ -16,18 +16,18 @@ Use the private chat with the bot for controls. NETSOR follows your Telegram lan
 | `/chat ID` | Private | Filter by source chat |
 | `/stop` | Private or group | Withdraw consent for that source |
 | `/destination` | Archive group | Ask the owner to confirm the encrypted destination |
-| `/netsor` and `/off` | Source group | Start or stop collection after administrator confirmation |
+| `/netsor` and `/off` | Source group | Legacy group source settings |
 | `/agree` | Source group | Opt in as an author |
 | `/days 30` | Owner, private | Set retention to 1–3650 days |
 | `/threshold 2000` | Owner, private | Set Markdown threshold to 1–100000 characters |
-| `/grant USER_ID CHAT_ID` | Owner, private | Allow decryption of all stored versions from one chat |
+| `/grant USER_ID CHAT_ID` | Owner, private | Allow decryption of deleted records from one chat |
 | `/revoke USER_ID CHAT_ID` | Owner, private | Remove the grant |
 
 Set CHAT_ID to 0 to manage the group administrator role. The role alone grants no decryption or server permissions. A group operator must also be a Telegram administrator of the group. Grant the bot sufficient visibility to verify administrators and receive ordinary group messages.
 
 ## Archive behavior
 
-Only received [Business events](https://core.telegram.org/bots/api#update) can be archived. Missed history cannot be recovered. Group sources support new messages and edits. The Bot API has no general deletion feed for ordinary groups. The destination is excluded from sources. Changing it redirects pending deliveries.
+Only received [Business events](https://core.telegram.org/bots/api#update) can be archived. Missed history cannot be recovered. Capture is limited to private Business chats. Legacy group controls do not enable message capture. The Bot API has no general deletion feed for ordinary groups. The destination is excluded from sources. Changing it redirects pending deliveries.
 
 Attachments from albums are stored separately with a common identifier. Files are limited to 45,000,000 bytes per attachment and subject to [Telegram download limits](https://core.telegram.org/bots/api#getfile). Timed and protected content with known markers is skipped. Use test chats with auto-delete disabled.
 
@@ -36,3 +36,13 @@ The archive group gets encrypted PGN, a record ID, time, part number and optiona
 Private chats are automatically included after one owner confirmation. The owner handles notice and consent for current and future contacts. NETSOR sends nothing on the owner's behalf. A contact can opt out with /stop. Group sources still require /agree.
 
 The optional PIN locks after five minutes of inactivity. Five incorrect attempts block verification for fifteen minutes. Telegram processes keypad interactions. Never reuse a Telegram login code. The PIN does not hide messages already sent to Telegram. Restore requests are limited to five per minute per user.
+
+## Storage
+
+Default capture ignores outgoing messages. Each eligible incoming message occupies a temporary AES-GCM encrypted slot for up to 24 hours after receipt or the latest edit. A deletion event within that window promotes the latest version to the Shachofen V2 archive. The sender is known but the deleting party is unknown. Unconfirmed legacy captures expire with the buffer. Existing backups have their own lifetime.
+
+**Settings → Full dialogs** switches on retention of both sides and edits for all enabled private chats. Confirm consent for this scope first. Switching off stops new full captures. Saved versions expire under the configured retention policy. The owner can use **Settings → Chats and groups → Export** to receive one decrypted Markdown transcript or ZIP with media in the private bot chat. The file is assembled on demand in receipt order, up to 49,000,000 bytes. There is no history import. Full-dialog records stay encrypted locally with AES-GCM. Only deleted incoming records are converted to V2 PGN and sent to the archive group when deletion archiving is enabled.
+
+This single-owner installation has one destination. Without a destination each ordinary private chat has 50 MiB for encrypted payloads and wrapped keys, including temporary data. Administrators are exempt. Setting a destination removes this limit installation-wide. Local copies remain necessary for recovery. SQLite indexes, reusable pages, WAL, snapshots and working memory are outside this quota. New records over quota are rejected. If PGN expansion exceeds quota, the encrypted original stays queued for hourly retry until space becomes available or retention expires.
+
+The poller retries unexpected handler errors three times before skipping the event. Network and storage outages are retried without advancing the archive offset. A six-minute progress timeout lets Docker or systemd restart the poller. This cannot recover updates that have expired on Telegram.
