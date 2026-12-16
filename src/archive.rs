@@ -522,7 +522,13 @@ pub async fn handle(
             };
             return crate::storage::handle(db, command, reader).await;
         }
-        _ => return crate::jobs::handle(db, op, &r).await,
+        _ => {
+            use serde::Deserialize;
+            let Ok(command) = crate::jobs::Command::deserialize(&r) else {
+                return Ok(json!({"error":"invalid"}));
+            };
+            return crate::jobs::handle(db, command).await;
+        }
     }
     Ok(ok)
 }

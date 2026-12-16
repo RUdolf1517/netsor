@@ -110,6 +110,13 @@ impl Options<'_> {
             return false;
         }
         match op {
+            Operation::Retry => body
+                .get("n")
+                .is_none_or(|v| v.as_i64().is_some_and(|n| n >= 0)),
+            Operation::Ack => {
+                body["n"].as_i64().is_some_and(|n| n >= 0)
+                    && body["mid"].as_i64().is_some_and(|mid| mid > 0)
+            }
             Operation::Grant => {
                 self.on.is_some() && self.hours <= 8760 && (self.hours == 0 || body["chat"] != 0)
             }
@@ -253,6 +260,31 @@ pub fn failure(error: anyhow::Error) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_scope_cannot_widen_on_invalid_input() {
+        let mut frame = serde_json::json!({"user_id":1,"op":"retry","id":"entry"});
+        assert!(parse(&frame.to_string()).is_ok());
+        assert!(matches!(
+            crate::jobs::Command::deserialize(&frame),
+            Ok(crate::jobs::Command::Retry { n: None, .. })
+        ));
+        for bad in [
+            Value::Null,
+            Value::from(-1),
+            Value::from("0"),
+            Value::from(false),
+        ] {
+            frame["n"] = bad;
+            assert_eq!(parse(&frame.to_string()).err(), Some("invalid"));
+        }
+        frame["n"] = Value::from(0);
+        assert!(parse(&frame.to_string()).is_ok());
+        assert!(matches!(
+            crate::jobs::Command::deserialize(&frame),
+            Ok(crate::jobs::Command::Retry { n: Some(0), .. })
+        ));
+    }
 
     #[test]
     fn typed_storage_frames() {

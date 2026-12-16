@@ -101,6 +101,18 @@ cp in out
         await self.boot()
         self.assertEqual((await rpc(1, "uncertain"))["ids"], [entry])
         self.assertNotIn("id", await rpc(1, "next"))
+        # A rate limit on another part must not replay the interrupted send.
+        with sqlite3.connect(self.db) as db:
+            db.execute(
+                "INSERT INTO parts(entry,n,pgn,state,dest) "
+                "SELECT entry,1,pgn,1,dest FROM parts WHERE entry=? AND n=0",
+                (entry,),
+            )
+        await rpc(1, "retry", id=entry, n=1)
+        self.assertEqual((await rpc(1, "next"))["n"], 1)
+        await rpc(1, "ack", id=entry, n=1, mid=56)
+        self.assertNotIn("id", await rpc(1, "next"))
+        self.assertEqual((await rpc(1, "uncertain"))["ids"], [entry])
         await rpc(1, "retry", id=entry)
         self.assertEqual((await rpc(1, "next"))["id"], entry)
         await rpc(1, "ack", id=entry, n=0, mid=55)

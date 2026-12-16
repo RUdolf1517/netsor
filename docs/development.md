@@ -52,6 +52,9 @@ and v1 requests during upgrades. Legacy settings frames keep their schema.
 Operation names and required field types are validated before dispatch.
 Inbox commands use typed payloads. Missing legacy retry flags default to false.
 Explicit non-boolean retry flags are rejected before the queue is changed.
+Delivery retries after a Telegram rate limit include the zero-based part
+number `n`. Omitting `n` retries all uncertain parts of the entry after operator
+confirmation. An explicit null or negative part number is invalid.
 A null language reads the current preference. A null connection clears it.
 Unknown operations and malformed requests return invalid. An unsupported
 version returns version and the supported major. Denied actions return

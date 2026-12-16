@@ -258,7 +258,7 @@ async def deliver(bot, owner, name):
                 )
             except TelegramRetryAfter as e:
                 await asyncio.sleep(e.retry_after + 1)
-                await rpc(owner, "retry", id=key)
+                await rpc(owner, "retry", id=key, n=n)
                 continue
             except Exception:
                 await notify(
