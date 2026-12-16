@@ -118,7 +118,25 @@ impl Options<'_> {
                 .query
                 .is_some_and(|s| !s.trim().is_empty() && s.len() <= 512),
             Operation::ChatDays => body["days"].as_u64().is_some_and(|n| n <= 3650),
-            Operation::Save => (self.size > 0) != body["data"].is_string(),
+            Operation::Save => match &body["data"] {
+                Value::Null => self.size > 0,
+                Value::String(data) => self.size == 0 && !data.is_empty(),
+                _ => false,
+            },
+            Operation::Dialog => {
+                let verify = body.get("verify").is_none_or(|v| {
+                    v.as_array()
+                        .is_some_and(|ids| ids.iter().all(Value::is_string))
+                });
+                verify
+                    && body
+                        .get("scope")
+                        .is_none_or(|v| matches!(v.as_str(), Some("dialog" | "album" | "timeline")))
+            }
+            Operation::Connect => body["origin"].is_null() || body["origin"].is_string(),
+            Operation::Language => body
+                .get("lang")
+                .is_none_or(|v| v.is_null() || matches!(v.as_str(), Some("ru" | "en"))),
             _ => true,
         }
     }
@@ -132,6 +150,9 @@ pub struct Request {
 pub fn parse(line: &str) -> Result<Option<Request>, &'static str> {
     use Operation::*;
     let body: Value = serde_json::from_str(line).map_err(|_| "invalid")?;
+    if !body.is_object() {
+        return Err("invalid");
+    }
     if body.get("op").is_none() {
         return Ok(None);
     }
@@ -178,6 +199,16 @@ pub fn parse(line: &str) -> Result<Option<Request>, &'static str> {
     Ok(Some(Request { op, body }))
 }
 
+pub fn rejected(code: &str) {
+    ERRORS.fetch_add(1, Ordering::Relaxed);
+    let code = match code {
+        "version" => "version",
+        "denied" => "denied",
+        _ => "invalid",
+    };
+    eprintln!(r#"{{"operation":"parse","error":"{code}","retry":"no"}}"#);
+}
+
 pub fn record(op: Operation, response: &Value) {
     if let Some(code) = response["error"].as_str() {
         ERRORS.fetch_add(1, Ordering::Relaxed);
@@ -213,6 +244,47 @@ pub fn failure(error: anyhow::Error) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_queue_frames() {
+        use crate::inbox::Command;
+        let old = serde_json::json!({"op":"inbox_error","seq":5});
+        assert!(matches!(
+            Command::deserialize(&old),
+            Ok(Command::InboxError {
+                seq: 5,
+                barrier: false,
+                permanent: false
+            })
+        ));
+        for bad in [
+            serde_json::json!({"op":"inbox_error","seq":5,"barrier":"true"}),
+            serde_json::json!({"op":"inbox_error","seq":5,"permanent":1}),
+            serde_json::json!({"op":"inbox_read","seq":null}),
+            serde_json::json!({"op":"inbox_done"}),
+        ] {
+            assert!(Command::deserialize(&bad).is_err());
+        }
+    }
+
+    #[test]
+    fn reject_unsafe_defaults() {
+        for frame in [
+            r#"{"user_id":1,"op":"connect","origin":false}"#,
+            r#"{"user_id":1,"op":"dialog","chat":2,"verify":"invalid"}"#,
+            r#"{"user_id":1,"op":"dialog","chat":2,"verify":[1]}"#,
+            r#"{"user_id":1,"op":"language","lang":"invalid"}"#,
+            "[]",
+        ] {
+            assert_eq!(parse(frame).err(), Some("invalid"));
+        }
+        assert_eq!(
+            parse(r#"{"op":"status","user_id":0}"#).err(),
+            Some("denied")
+        );
+        assert!(parse(r#"{"user_id":1,"op":"connect","origin":null}"#).is_ok());
+        assert!(parse(r#"{"user_id":1,"op":"language","lang":null}"#).is_ok());
+    }
 
     #[test]
     fn contract() {

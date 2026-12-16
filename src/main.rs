@@ -103,7 +103,10 @@ async fn serve(mut stream: UnixStream, pool: SqlitePool, owner: u64) -> std::io:
         Ok(None) => execute(&pool, owner, &line)
             .await
             .unwrap_or_else(|_| json!({"error":"storage"})),
-        Err(code) => json!({"error":code,"supported":protocol::VERSION}),
+        Err(code) => {
+            protocol::rejected(code);
+            json!({"error":code,"supported":protocol::VERSION})
+        }
     };
     if let Some(uid) = restore_actor {
         let action = if result.get("error").is_some() {

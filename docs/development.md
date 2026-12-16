@@ -50,6 +50,9 @@ done
 The Python operation client sends version 2. The engine accepts unversioned
 and v1 requests during upgrades. Legacy settings frames keep their schema.
 Operation names and required field types are validated before dispatch.
+Inbox commands use typed payloads. Missing legacy retry flags default to false.
+Explicit non-boolean retry flags are rejected before the queue is changed.
+A null language reads the current preference. A null connection clears it.
 Unknown operations and malformed requests return invalid. An unsupported
 version returns version and the supported major. Denied actions return
 denied, rate limits return limited and unavailable storage returns storage

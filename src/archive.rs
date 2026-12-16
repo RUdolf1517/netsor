@@ -50,8 +50,15 @@ pub async fn handle(
     let chat = num("chat").unwrap_or(0);
     let op = text("op")?;
     let root = uid == owner;
-    if root && (op.starts_with("inbox_") || op == "cleanup_retry") {
-        return crate::inbox::handle(db, owner, op, &r).await;
+    if op.starts_with("inbox_") || op == "cleanup_retry" {
+        use serde::Deserialize;
+        if !root {
+            return Ok(json!({"error":"denied"}));
+        }
+        let Ok(command) = crate::inbox::Command::deserialize(&r) else {
+            return Ok(json!({"error":"invalid"}));
+        };
+        return crate::inbox::handle(db, owner, command).await;
     }
     let admin = crate::permissions::admin(db, uid, root).await?;
     let denied = json!({"error":"denied"});

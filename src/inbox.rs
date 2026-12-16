@@ -17,14 +17,48 @@ fn deletion_only(uid: i64, payload: &[u8]) -> Result<bool> {
             .is_some_and(Value::is_object))
 }
 
-pub async fn handle(db: &SqlitePool, owner: i64, op: &str, r: &Value) -> Result<Value> {
-    let seq = r["seq"].as_i64().unwrap_or_default();
+#[derive(serde::Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Command<'a> {
+    InboxPut {
+        update_id: i64,
+        payload: &'a str,
+    },
+    InboxRead {
+        #[serde(default)]
+        seq: i64,
+    },
+    InboxClaim {
+        seq: i64,
+    },
+    InboxDone {
+        seq: i64,
+    },
+    InboxError {
+        seq: i64,
+        #[serde(default)]
+        barrier: bool,
+        #[serde(default)]
+        permanent: bool,
+    },
+    InboxRetryDeletion {
+        seq: i64,
+    },
+    InboxStatus,
+    CleanupRetry,
+}
+
+pub async fn handle(db: &SqlitePool, owner: i64, command: Command<'_>) -> Result<Value> {
+    use Command::*;
     let ok = json!({"ok":true});
-    match op {
-        "inbox_put" => {
-            let uid = r["update_id"].as_i64().ok_or(anyhow::anyhow!("update"))?;
-            let data = r["payload"].as_str().ok_or(anyhow::anyhow!("payload"))?;
-            ensure!(data.len() <= 4 * 1024 * 1024);
+    match command {
+        InboxPut {
+            update_id: uid,
+            payload: data,
+        } => {
+            if data.len() > 4 * 1024 * 1024 {
+                return Ok(json!({"error":"invalid"}));
+            }
             if !crate::health::available(data.len() as u64 * 2 + 65536, 0)? {
                 return Ok(json!({"error":"capacity"}));
             }
@@ -35,7 +69,7 @@ pub async fn handle(db: &SqlitePool, owner: i64, op: &str, r: &Value) -> Result<
                 .execute(db)
                 .await?;
         }
-        "inbox_read" => {
+        InboxRead { seq } => {
             let rows: Vec<(i64, i64, Vec<u8>)> = query_as(
                 "SELECT seq,uid,payload FROM inbox WHERE state='pending' AND seq>=?
                  ORDER BY seq LIMIT 8",
@@ -50,7 +84,7 @@ pub async fn handle(db: &SqlitePool, owner: i64, op: &str, r: &Value) -> Result<
             }
             return Ok(json!({"events":events}));
         }
-        "inbox_claim" => {
+        InboxClaim { seq } => {
             let changed = query(
                 "UPDATE inbox SET state='claimed',payload=NULL WHERE seq=? AND state='pending'",
             )
@@ -59,13 +93,17 @@ pub async fn handle(db: &SqlitePool, owner: i64, op: &str, r: &Value) -> Result<
             .await?;
             return Ok(json!({"claimed":changed.rows_affected()==1}));
         }
-        "inbox_done" => {
+        InboxDone { seq } => {
             query("UPDATE inbox SET state='done',payload=NULL WHERE seq=?")
                 .bind(seq)
                 .execute(db)
                 .await?;
         }
-        "inbox_error" => {
+        InboxError {
+            seq,
+            barrier,
+            permanent,
+        } => {
             let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
             let attempts: Option<i64> =
                 query_scalar("UPDATE inbox SET attempts=attempts+1 WHERE seq=? AND state='pending' RETURNING attempts")
@@ -73,7 +111,7 @@ pub async fn handle(db: &SqlitePool, owner: i64, op: &str, r: &Value) -> Result<
             let Some(attempts) = attempts else {
                 return Ok(json!({"failed":true}));
             };
-            let failed = r["barrier"] != true && (attempts >= 5 || r["permanent"] == true);
+            let failed = !barrier && (attempts >= 5 || permanent);
             if failed {
                 let (uid, payload): (i64, Vec<u8>) =
                     query_as("SELECT uid,payload FROM inbox WHERE seq=?")
@@ -87,7 +125,7 @@ pub async fn handle(db: &SqlitePool, owner: i64, op: &str, r: &Value) -> Result<
             tx.commit().await?;
             return Ok(json!({"failed":failed}));
         }
-        "inbox_retry_deletion" => {
+        InboxRetryDeletion { seq } => {
             if !security::access(db, owner).await? {
                 return Ok(json!({"error":"denied"}));
             }
@@ -114,11 +152,11 @@ pub async fn handle(db: &SqlitePool, owner: i64, op: &str, r: &Value) -> Result<
             tx.commit().await?;
             return Ok(json!({"queued":true}));
         }
-        "inbox_status" | "cleanup_retry" => {
+        InboxStatus | CleanupRetry => {
             if !security::access(db, owner).await? {
                 return Ok(json!({"error":"denied"}));
             }
-            if op == "cleanup_retry" {
+            if matches!(command, CleanupRetry) {
                 query("UPDATE cleanup_retry SET due=0").execute(db).await?;
             }
             let rows: Vec<(String, i64)> =
@@ -136,7 +174,6 @@ pub async fn handle(db: &SqlitePool, owner: i64, op: &str, r: &Value) -> Result<
                 json!({"rows":rows,"deferred":deferred,"deletions":deletions,"stalled":stalled}),
             );
         }
-        _ => return Ok(json!({"error":"invalid"})),
     }
     Ok(ok)
 }
