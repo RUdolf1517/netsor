@@ -118,11 +118,20 @@ impl Options<'_> {
                 .query
                 .is_some_and(|s| !s.trim().is_empty() && s.len() <= 512),
             Operation::ChatDays => body["days"].as_u64().is_some_and(|n| n <= 3650),
-            Operation::Save => match &body["data"] {
-                Value::Null => self.size > 0,
-                Value::String(data) => self.size == 0 && !data.is_empty(),
-                _ => false,
-            },
+            Operation::Save => {
+                if !body["album"].is_null()
+                    && !body["album"]
+                        .as_str()
+                        .is_some_and(|s| !s.is_empty() && s.len() <= 128)
+                {
+                    return false;
+                }
+                match &body["data"] {
+                    Value::Null => self.size > 0,
+                    Value::String(data) => self.size == 0 && !data.is_empty(),
+                    _ => false,
+                }
+            }
             Operation::Dialog => {
                 let verify = body.get("verify").is_none_or(|v| {
                     v.as_array()
@@ -244,6 +253,44 @@ pub fn failure(error: anyhow::Error) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_storage_frames() {
+        use crate::storage::Command;
+        let mut frame = serde_json::json!({"user_id":1,"op":"save","chat":2,"author":2,
+            "mid":3,"revision":4,"origin":"test","data":"YQ=="});
+        assert!(matches!(
+            Command::deserialize(&frame),
+            Ok(Command::Save {
+                data: Some("YQ=="),
+                size: 0,
+                ..
+            })
+        ));
+        frame["size"] = serde_json::json!(12);
+        assert_eq!(parse(&frame.to_string()).err(), Some("invalid"));
+        frame.as_object_mut().unwrap().remove("data");
+        frame["album"] = serde_json::json!("group");
+        frame["index"] = serde_json::json!("line\n2");
+        assert!(parse(&frame.to_string()).is_ok());
+        assert!(matches!(
+            Command::deserialize(&frame),
+            Ok(Command::Save {
+                data: None,
+                size: 12,
+                album: Some("group"),
+                index: Some("line\n2"),
+                ..
+            })
+        ));
+        frame["album"] = serde_json::json!(false);
+        assert_eq!(parse(&frame.to_string()).err(), Some("invalid"));
+        let deleted = serde_json::json!({"op":"deleted","chat":2,"mid":3,"origin":"test"});
+        assert!(matches!(
+            Command::deserialize(&deleted),
+            Ok(Command::Deleted { mid: 3, .. })
+        ));
+    }
 
     #[test]
     fn typed_queue_frames() {

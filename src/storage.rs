@@ -1,21 +1,62 @@
 use crate::crypto::*;
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use serde_json::{Value, json};
 use sqlx::{SqlitePool, query, query_scalar};
 use zeroize::Zeroizing;
 
+#[derive(serde::Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Command<'a> {
+    Check {
+        chat: i64,
+        origin: &'a str,
+        author: i64,
+    },
+    Deleted {
+        chat: i64,
+        origin: &'a str,
+        mid: i64,
+    },
+    Save {
+        chat: i64,
+        origin: &'a str,
+        author: i64,
+        mid: i64,
+        revision: i64,
+        #[serde(default)]
+        media: bool,
+        #[serde(default)]
+        size: usize,
+        #[serde(borrow)]
+        data: Option<&'a str>,
+        #[serde(borrow)]
+        album: Option<&'a str>,
+        #[serde(borrow)]
+        index: Option<&'a str>,
+    },
+}
+
 pub async fn handle(
     db: &SqlitePool,
-    op: &str,
-    r: &Value,
+    command: Command<'_>,
     reader: &mut tokio::io::BufReader<&mut tokio::net::UnixStream>,
 ) -> Result<Value> {
-    let num = |key: &str| r[key].as_i64().ok_or(anyhow!("integer"));
-    let text = |key: &str| r[key].as_str().ok_or(anyhow!("text"));
-    let chat = num("chat")?;
-    let origin = text("origin")?;
-    let author = num("author").unwrap_or(0);
+    use Command::*;
+    let (chat, origin, author) = match command {
+        Check {
+            chat,
+            origin,
+            author,
+        }
+        | Save {
+            chat,
+            origin,
+            author,
+            ..
+        } => (chat, origin, author),
+        Deleted { chat, origin, .. } => (chat, origin, chat),
+    };
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
     let dialog: bool = query_scalar("SELECT dialog FROM settings")
         .fetch_one(&mut *tx)
@@ -25,13 +66,14 @@ pub async fn handle(
                 AND s.chat>0 AND s.chat<>c.owner AND NOT EXISTS(SELECT 1 FROM withdrawals WHERE chat=s.chat)
                 AND c.attested_at IS NOT NULL AND c.connection=?2
                 AND ((?3=s.chat AND (t.deletions OR t.dialog)) OR (?3=c.owner AND t.dialog)))")
-                .bind(chat).bind(origin).bind(if op=="deleted"{chat}else{author}).fetch_one(&mut *tx).await?;
-    if !allowed || op == "check" {
-        return Ok(json!({"allowed":allowed}));
+                .bind(chat).bind(origin).bind(author).fetch_one(&mut *tx).await?;
+    if !allowed {
+        return Ok(json!({"allowed":false}));
     }
-    let mid = num("mid")?;
-    if op == "deleted" {
-        query(
+    match command {
+        Check { .. } => Ok(json!({"allowed":true})),
+        Deleted { mid, .. } => {
+            query(
                     "UPDATE entries SET deleted_at=unixepoch(),created=unixepoch(),event='deleted'
                     WHERE rowid=(SELECT max(rowid) FROM live_entries WHERE chat=? AND mid=? AND origin=?)
                     AND author=chat AND deleted_at IS NULL AND (dialog OR created>unixepoch()-86400) AND (SELECT deletions FROM settings)",
@@ -41,91 +83,106 @@ pub async fn handle(
                 .bind(origin)
                 .execute(&mut *tx)
                 .await?;
-        tx.commit().await?;
-    } else {
-        let id = hex::encode(random::<12>());
-        let key = Zeroizing::new(random::<32>());
-        let size = r["size"].as_u64().unwrap_or(0) as usize;
-        let pending = if size == 0 {
-            let bytes = B64.decode(text("data")?)?;
-            ensure!(!bytes.is_empty() && bytes.len() <= 46 * 1024 * 1024);
-            seal(&key[..], &id, &bytes)?
-        } else {
-            ensure!(size <= 46 * 1024 * 1024);
-            vec![0]
-        };
-        let pending_size = pending.len();
-        let wrapped = seal(master()?, &id, &key[..])?;
-        if query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM entries WHERE chat=? AND mid=? AND origin=? AND deleted_at IS NOT NULL)").bind(chat).bind(mid).bind(origin).fetch_one(&mut *tx).await? {
+            tx.commit().await?;
+            Ok(json!({"ok":true}))
+        }
+        Save {
+            mid,
+            revision,
+            size,
+            data,
+            media,
+            album,
+            index,
+            ..
+        } => {
+            let id = hex::encode(random::<12>());
+            let key = Zeroizing::new(random::<32>());
+            let pending = match (size, data) {
+                (0, Some(encoded)) => {
+                    let Ok(bytes) = B64.decode(encoded) else {
+                        return Ok(json!({"error":"invalid"}));
+                    };
+                    if bytes.is_empty() || bytes.len() > 46 * 1024 * 1024 {
+                        return Ok(json!({"error":"invalid"}));
+                    }
+                    seal(&key[..], &id, &bytes)?
+                }
+                (1.., None) if size <= 46 * 1024 * 1024 => vec![0],
+                _ => return Ok(json!({"error":"invalid"})),
+            };
+            let pending_size = pending.len();
+            let wrapped = seal(master()?, &id, &key[..])?;
+            if query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM entries WHERE chat=? AND mid=? AND origin=? AND deleted_at IS NOT NULL)").bind(chat).bind(mid).bind(origin).fetch_one(&mut *tx).await? {
                     return Ok(json!({"added":0}));
                 }
 
-        let profile = Profile::configured()?;
-        let added=query("INSERT INTO entries(id,chat,mid,author,revision,origin,wrapped,pending,media,dialog,ecc,compressed) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(origin,chat,mid,revision) DO NOTHING").bind(&id).bind(chat).bind(mid).bind(author).bind(num("revision")?).bind(origin).bind(wrapped).bind(pending).bind(r["media"]==true).bind(dialog).bind(profile.ecc).bind(profile.compressed).execute(&mut *tx).await?.rows_affected();
-        let growth = crate::health::expansion(size.max(pending_size) as u64);
-        if added > 0 && !crate::health::available(growth, 0)? {
-            tx.rollback().await?;
-            return Ok(json!({"error":"capacity"}));
-        }
-        if added > 0 && size != 0 {
-            use tokio::io::AsyncWriteExt;
-            reader.get_mut().write_all(b"{\"ready\":true}\n").await?;
-            tokio::time::timeout(
-                std::time::Duration::from_secs(30),
-                receive(&mut tx, &id, &key[..], reader, size),
-            )
-            .await??;
-        }
-        if added > 0
-            && let Some(album) = r["album"].as_str()
-        {
-            ensure!(!album.is_empty() && album.len() <= 128);
-            query("UPDATE entries SET album=? WHERE id=?")
-                .bind(album)
-                .bind(&id)
-                .execute(&mut *tx)
-                .await?;
-        }
-        if added > 0
-            && let Some(value) = r["index"].as_str()
-            && !value.is_empty()
-            && query_scalar::<_, bool>("SELECT search FROM settings")
-                .fetch_one(&mut *tx)
-                .await?
-        {
-            ensure!(value.len() <= 65536);
-            query("INSERT INTO searchable(entry,data) VALUES(?,?)")
-                .bind(&id)
-                .bind(seal(&key[..], &format!("search:{id}"), value.as_bytes())?)
-                .execute(&mut *tx)
-                .await?;
-        }
-        if added > 0 {
-            query("DELETE FROM entries WHERE chat=? AND mid=? AND origin=? AND id<>? AND deleted_at IS NULL AND dialog=0")
-                        .bind(chat).bind(mid).bind(origin).bind(&id).execute(&mut *tx).await?;
-            if query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM over_quota WHERE chat=?)")
-                .bind(chat)
-                .fetch_one(&mut *tx)
-                .await?
-            {
-                return Ok(json!({"error":"quota"}));
+            let profile = Profile::configured()?;
+            let added=query("INSERT INTO entries(id,chat,mid,author,revision,origin,wrapped,pending,media,dialog,ecc,compressed) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(origin,chat,mid,revision) DO NOTHING").bind(&id).bind(chat).bind(mid).bind(author).bind(revision).bind(origin).bind(wrapped).bind(pending).bind(media).bind(dialog).bind(profile.ecc).bind(profile.compressed).execute(&mut *tx).await?.rows_affected();
+            let growth = crate::health::expansion(size.max(pending_size) as u64);
+            if added > 0 && !crate::health::available(growth, 0)? {
+                tx.rollback().await?;
+                return Ok(json!({"error":"capacity"}));
             }
+            if added > 0 && size != 0 {
+                use tokio::io::AsyncWriteExt;
+                reader.get_mut().write_all(b"{\"ready\":true}\n").await?;
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(30),
+                    receive(&mut tx, &id, &key[..], reader, size),
+                )
+                .await??;
+            }
+            if added > 0
+                && let Some(album) = album
+            {
+                ensure!(!album.is_empty() && album.len() <= 128);
+                query("UPDATE entries SET album=? WHERE id=?")
+                    .bind(album)
+                    .bind(&id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            if added > 0
+                && let Some(value) = index
+                && !value.is_empty()
+                && query_scalar::<_, bool>("SELECT search FROM settings")
+                    .fetch_one(&mut *tx)
+                    .await?
+            {
+                ensure!(value.len() <= 65536);
+                query("INSERT INTO searchable(entry,data) VALUES(?,?)")
+                    .bind(&id)
+                    .bind(seal(&key[..], &format!("search:{id}"), value.as_bytes())?)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            if added > 0 {
+                query("DELETE FROM entries WHERE chat=? AND mid=? AND origin=? AND id<>? AND deleted_at IS NULL AND dialog=0")
+                        .bind(chat).bind(mid).bind(origin).bind(&id).execute(&mut *tx).await?;
+                if query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM over_quota WHERE chat=?)")
+                    .bind(chat)
+                    .fetch_one(&mut *tx)
+                    .await?
+                {
+                    return Ok(json!({"error":"quota"}));
+                }
+            }
+            let id = if added == 0 {
+                query_scalar::<_, String>(
+                    "SELECT id FROM entries WHERE origin=? AND chat=? AND mid=? AND revision=?",
+                )
+                .bind(origin)
+                .bind(chat)
+                .bind(mid)
+                .bind(revision)
+                .fetch_one(&mut *tx)
+                .await?
+            } else {
+                id
+            };
+            tx.commit().await?;
+            Ok(json!({"id":id,"added":added}))
         }
-        let id = if added == 0 {
-            query_scalar::<_, String>(
-                "SELECT id FROM entries WHERE origin=? AND chat=? AND mid=? AND revision=?",
-            )
-            .bind(origin)
-            .bind(chat)
-            .bind(mid)
-            .bind(num("revision")?)
-            .fetch_one(&mut *tx)
-            .await?
-        } else {
-            id
-        };
-        tx.commit().await?;
-        return Ok(json!({"id":id,"added":added}));
     }
-    Ok(json!({"ok":true}))
 }

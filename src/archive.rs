@@ -515,7 +515,13 @@ pub async fn handle(
             return Ok(json!({"attention":attention}));
         }
         "metrics" => return crate::health::report(db).await,
-        "check" | "save" | "deleted" => return crate::storage::handle(db, op, &r, reader).await,
+        "check" | "save" | "deleted" => {
+            use serde::Deserialize;
+            let Ok(command) = crate::storage::Command::deserialize(&r) else {
+                return Ok(json!({"error":"invalid"}));
+            };
+            return crate::storage::handle(db, command, reader).await;
+        }
         _ => return crate::jobs::handle(db, op, &r).await,
     }
     Ok(ok)
