@@ -265,6 +265,20 @@ class Archive(unittest.IsolatedAsyncioTestCase):
                     )
                 with self.assertRaises(PermissionError):
                     await rpc(2, "dialog", chat=2)
+                await menu(bot, 1, 1, "dialogs:0")
+                first = bot.send_message.await_args.kwargs[
+                    "reply_markup"
+                ].inline_keyboard[0][0]
+                self.assertEqual(first.callback_data, "download:2:0")
+                await menu(bot, 1, 1, first.callback_data)
+                self.assertIn("Markdown", bot.send_message.await_args.args[1])
+                self.assertTrue(
+                    bot.send_message.await_args.kwargs["reply_markup"]
+                    .inline_keyboard[0][0]
+                    .callback_data.startswith("confirm:")
+                )
+                with self.assertRaises(PermissionError):
+                    await menu(bot, 1, 2, "dialogs:0")
                 await export_dialog(bot, 1, 2)
                 self.assertEqual(
                     bot.send_document.await_args.args[1]

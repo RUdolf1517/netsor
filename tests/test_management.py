@@ -50,18 +50,30 @@ class Management(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(command("/language"), "lang")
         bot = AsyncMock()
         status = dict(
-            enabled=True, connected=True, count=0, pending=0, failed=0, uncertain=0
+            enabled=True,
+            connected=True,
+            destination=-1,
+            count=0,
+            pending=0,
+            failed=0,
+            uncertain=0,
         )
         with (
             patch("bot.menu.rpc", new_callable=AsyncMock, return_value=status),
+            patch(
+                "bot.menu.settings", return_value={"dialog": True, "deletions": True}
+            ),
             patch("bot.i18n.rpc", new_callable=AsyncMock) as rpc,
         ):
-            for code, label in [("en", "Archive"), ("ru", "Архив")]:
+            for code, label in [("en", "Full dialogs"), ("ru", "Полные диалоги")]:
                 rpc.return_value = {"lang": code}
                 await menu(bot, 1, 1, "lang:" + code)
                 rpc.assert_awaited_with(1, "language", lang=code)
                 markup = bot.send_message.await_args.kwargs["reply_markup"]
                 self.assertIn(label, markup.inline_keyboard[0][0].text)
+                self.assertEqual(
+                    markup.inline_keyboard[0][0].callback_data, "dialogs:0"
+                )
             rpc.return_value = {"lang": "ru"}
             await select(1, "en")
             self.assertEqual(language.get(), "ru")

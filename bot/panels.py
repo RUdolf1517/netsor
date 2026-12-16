@@ -98,9 +98,6 @@ async def archive(uid, root, op, args, show):
     else:
         rows = [
             [
-                (tr("🗑 Удалённые", "🗑 Deleted"), "list:0:deleted"),
-            ],
-            [
                 (tr("📎 Медиа", "📎 Media"), "list:0:media"),
                 (tr("📅 Дата", "📅 Date"), "calendar:today"),
             ],
@@ -115,7 +112,7 @@ async def archive(uid, root, op, args, show):
             query["media"] = True
         else:
             query["event"] = event
-        title = tr("📦 Архив", "📦 Archive")
+        title = tr("🗑 Удалённые сообщения", "🗑 Deleted messages")
         if event:
             title += " · " + {
                 "deleted": tr("удалённые", "deleted"),
@@ -131,13 +128,83 @@ async def archive(uid, root, op, args, show):
             if not ready
             else {"deleted": "🗑", "edited": "✏️"}.get(kind, "📎" if media else "💬")
         )
-        rows.append([(f"{icon}  {stamp}  ·  #{mid}  ·  v{version}", "item:" + key)])
+        source = await name(uid, chat) if root else str(chat)
+        rows.append([(f"{icon} {source} · {stamp}", "item:" + key)])
     page(rows, offset, 5, len(entries) > 5, lambda i: f"{op}:{i}:{event}")
     if not entries:
         title += "\n\n" + tr("Здесь пока нет записей.", "No records here yet.")
-    if not history:
-        title += "\n" + tr("Поиск по ID · /find ID", "Find by ID · /find ID")
+
     return await show(title, rows, "item:" + event if history else "home")
+
+
+async def dialogs(uid, offset, cfg, info, show):
+    saved = (await rpc(uid, "overview", dialogs=True, offset=offset))["rows"]
+    enabled = cfg["dialog"]
+    days = cfg["retention_days"]
+    lines = [tr("💬 Полные диалоги", "💬 Full dialogs")]
+    if not enabled:
+        lines.append(
+            tr(
+                "Новые сообщения не сохраняются в диалоги.",
+                "New messages are not being added to dialogs.",
+            )
+        )
+    elif not info.get("connected") or not info.get("enabled"):
+        lines.append(
+            tr(
+                "Сбор приостановлен. Завершите настройку на главном экране.",
+                "Recording paused. Finish setup on the home screen.",
+            )
+        )
+    else:
+        lines.append(
+            tr(
+                "Сохраняются обе стороны переписки.",
+                "Both sides of the conversation are saved.",
+            )
+        )
+    lines += [
+        tr(f"Хранение на сервере · {days} дн.", f"Server retention · {days} days"),
+        "",
+    ]
+    rows = []
+    if saved:
+        lines.append(
+            tr(
+                "Выберите диалог, чтобы получить файл здесь. В группу переписка не отправляется.",
+                "Choose a dialog to get its file here. Conversations are never sent to the group.",
+            )
+        )
+    elif offset:
+        lines.append(
+            tr("На этой странице больше нет диалогов.", "No more dialogs on this page.")
+        )
+    else:
+        lines.append(
+            tr(
+                "Здесь появятся новые сообщения после включения. Старую переписку Telegram не передаёт.",
+                "New messages will appear here after you turn this on. Telegram does not provide earlier history.",
+            )
+        )
+    for item in saved[:6]:
+        chat = item["chat"]
+        stamp = datetime.fromtimestamp(item["last"], UTC).strftime("%d.%m")
+        rows.append(
+            [
+                (
+                    f"📥 {clean(item['label'], chat)} · {stamp}",
+                    f"download:{chat}:{offset}",
+                )
+            ]
+        )
+    page(rows, offset, 6, len(saved) > 6, lambda i: f"dialogs:{i}")
+    if not enabled:
+        rows.append(
+            [(tr("Включить полные диалоги", "Enable full dialogs"), "ask:set:dialog:1")]
+        )
+    else:
+        rows.append([(tr("⚙️ Настройки записи", "⚙️ Recording settings"), "cfg")])
+    return await show("\n".join(lines), rows)
 
 
 async def sources(uid, op, args, show):
@@ -168,15 +235,8 @@ async def sources(uid, op, args, show):
         rows.append(
             [
                 (
-                    f"{icon} {clean(label, chat)}  ·  {chat}"
-                    if label
-                    else f"{icon} {chat}",
+                    f"{icon} {clean(label, chat)}" if label else f"{icon} {chat}",
                     link,
-                ),
-                *(
-                    [(tr("📥 Файл", "📥 Export"), f"ask:dialog:{chat}")]
-                    if op == "sources" and chat > 0
-                    else []
                 ),
             ]
         )
@@ -197,8 +257,8 @@ async def sources(uid, op, args, show):
         return await show(tr("👤 Выберите диалог", "👤 Select chat"), rows, "list:0:")
     return await show(
         tr(
-            "👤 Диалоги\n\nВсе доступные личные чаты включены по умолчанию. Новые появятся после сообщения. Нажмите на чат, чтобы изменить сбор.\n\n🟢 Включён   ⚪ Пауза   🕒 Таймер   ⛔ Отказ\nГруппы · /netsor",
-            "👤 Chats\n\nAll available private chats are on by default. New chats appear after a message. Tap to change collection.\n\n🟢 On   ⚪ Paused   🕒 Timer   ⛔ Opted out\nGroups · /netsor",
+            "👤 Диалоги\n\nВсе доступные личные чаты включены по умолчанию. Новые появятся после сообщения. Нажмите на чат, чтобы изменить сбор.\n\n🟢 Включён   ⚪ Пауза   🕒 Таймер   ⛔ Отказ",
+            "👤 Chats\n\nAll available private chats are on by default. New chats appear after a message. Tap to change collection.\n\n🟢 On   ⚪ Paused   🕒 Timer   ⛔ Opted out",
         ),
         rows,
         "cfg",

@@ -63,14 +63,12 @@ def date(ts):
 
 def home():
     return [
-        [(tr("📦 Архив", "📦 Archive"), "list:0:")],
-        [(tr("🕒 Временные сообщения", "🕒 Disappearing messages"), "limits")],
-        [(tr("👁 Единоразовый просмотр", "👁 View once"), "limits")],
+        [(tr("💬 Полные диалоги", "💬 Full dialogs"), "dialogs:0")],
+        [(tr("🗑 Удалённые сообщения", "🗑 Deleted messages"), "list:0:")],
         [
             (tr("⚙️ Настройки", "⚙️ Settings"), "cfg"),
             (tr("🔐 Безопасность", "🔐 Security"), "security"),
         ],
-        [(tr("ℹ️ О боте", "ℹ️ About"), "about")],
     ]
 
 
@@ -290,60 +288,76 @@ async def menu(bot, owner, uid, action="home", message_id=None):
                 rows,
                 None,
             )
-        overview = await rpc(uid, "overview")
-        ready = info.get("enabled") and info["connected"]
-        status = (
-            tr("🟢 Активен", "🟢 Active")
-            if ready
-            else tr("⚪ Требуется настройка", "⚪ Setup required")
-        )
-        lines = [
-            f"♞  NETSOR    /    {status}",
-            tr("Только тестовые данные", "Synthetic data only"),
-            "",
-            tr(
-                f"📦 Записей  {info['count']}     ·     Диалогов  {overview.get('sources', 0)}",
-                f"📦 Records  {info['count']}     ·     Chats  {overview.get('sources', 0)}",
-            ),
-            tr("💾 База", "💾 Database")
-            + f"  {overview.get('bytes', 0) / 1048576:.1f} MiB   ·   "
-            + tr("Очередь", "Queue")
-            + f"  {info['pending']}",
-        ]
+        cfg = await settings(uid)
         rows = home()
+        lines = ["NETSOR", ""]
         if not info.get("connected"):
             lines.append(
                 tr(
-                    "① Подключите бота в Telegram Business.",
-                    "① Connect the bot in Telegram Business.",
+                    "Подключите бота в Telegram Business.",
+                    "Connect the bot in Telegram Business.",
                 )
             )
         if not info.get("enabled"):
+            rows.insert(0, [(tr("Включить архив", "Enable archiving"), "ask:enable")])
             lines.append(
-                tr(
-                    "② Включите архив для всех доступных диалогов.",
-                    "② Enable archiving for all available chats.",
-                )
+                tr("Архивирование ещё не включено.", "Archiving has not been enabled.")
             )
-            rows.insert(0, [(tr("▶ Включить архив", "▶ Enable archive"), "ask:enable")])
-        if not info.get("destination"):
+        if info.get("enabled") and info.get("connected"):
             lines.append(
                 tr(
-                    "③ Отправьте /destination в архивной группе.",
-                    "③ Send /destination in your archive group.",
+                    "💬 Сохраняю обе стороны переписки на сервере.",
+                    "💬 Saving both sides of conversations on the server.",
                 )
+                if cfg["dialog"]
+                else tr("💬 Полные диалоги выключены.", "💬 Full dialogs are off.")
             )
-        if info["failed"] or info["uncertain"]:
-            lines.append(
-                tr(
-                    "⚠️ Ошибки кодирования / проверить доставку",
-                    "⚠️ Encoding failures / check delivery",
+            if cfg["dialog"]:
+                lines.append(
+                    tr(
+                        "Чтобы получить файл здесь, выберите диалог ниже.",
+                        "Choose a dialog below to receive its file here.",
+                    )
                 )
-                + f"  {info['failed']} / {info['uncertain']}"
+            lines += [
+                "",
+                tr("🗑 Удалённые входящие", "🗑 Deleted incoming messages")
+                + " · "
+                + str(info["count"]),
+            ]
+            if not cfg["deletions"]:
+                lines.append(
+                    tr(
+                        "Сохранение удалённых выключено.",
+                        "Saving deleted messages is off.",
+                    )
+                )
+            elif info["destination"]:
+                lines.append(
+                    tr(
+                        "В группу отправляю только зашифрованные записи об удалениях.",
+                        "Only encrypted deletion records go to the group.",
+                    )
+                )
+            else:
+                lines.append(
+                    tr(
+                        "Записи хранятся на сервере.",
+                        "Records are stored on the server.",
+                    )
+                )
+        if info.get("failed") or info.get("uncertain"):
+            rows.append(
+                [
+                    (
+                        tr("⚠️ Проверить доставку", "⚠️ Check delivery"),
+                        "jobs" if info.get("uncertain") else "queue",
+                    )
+                ]
             )
         if pin.get("enabled"):
             rows.append([(tr("🔒 Заблокировать", "🔒 Lock now"), "lock")])
-        return await show("\n".join(lines), rows + [LANG], None)
+        return await show("\n".join(lines), rows, None)
     if op == "group" and info["admin"]:
         command, raw = args
         chat = int(raw)
@@ -431,6 +445,11 @@ async def menu(bot, owner, uid, action="home", message_id=None):
                         "\nС этого момента сохраняются обе стороны всех включённых диалогов, включая ваши сообщения и правки. Выгрузка доступна только владельцу.",
                         "\nSave both sides of all enabled chats from now on, including your messages and edits. Only the owner can export.",
                     )
+                elif args[1] == "dialog":
+                    prompt += tr(
+                        "\nУже сохранённые диалоги останутся доступны до конца срока хранения.",
+                        "\nSaved dialogs remain available until they expire.",
+                    )
             elif args[1] == "retention_days":
                 prompt = (
                     tr(
@@ -468,6 +487,11 @@ async def menu(bot, owner, uid, action="home", message_id=None):
         return await show(
             prompt,
             [[(tr("Подтвердить", "Confirm"), guard.confirmation(uid, ":".join(args)))]],
+            back="cfg"
+            if task == "set"
+            else "sources:0"
+            if task == "source"
+            else "home",
         )
     if op in ("restore", "dialog"):
         if uid in _restores or len(_restores) >= 2:
@@ -477,12 +501,21 @@ async def menu(bot, owner, uid, action="home", message_id=None):
                     "Restoration in progress. Try again later.",
                 )
             )
-        await show(
-            tr(
-                "Запрошено восстановление. Доступ проверяется.",
-                "Restoration requested. Checking permissions.",
+        if op == "dialog":
+            await show(
+                tr(
+                    "Собираю файл. Он придёт сюда отдельным сообщением.",
+                    "Preparing your file. It will arrive here as a separate message.",
+                ),
+                back="dialogs:" + (args[1] if len(args) > 1 else "0"),
             )
-        )
+        else:
+            await show(
+                tr(
+                    "Запрошено восстановление. Доступ проверяется.",
+                    "Restoration requested. Checking permissions.",
+                )
+            )
         _restores[uid] = asyncio.create_task(
             send_restored(bot, uid, args[0], op == "dialog")
         )
@@ -492,6 +525,75 @@ async def menu(bot, owner, uid, action="home", message_id=None):
         return await show(tr("Запись удалена.", "Record deleted."))
     if not root:
         raise PermissionError
+    if op == "dialogs":
+        return await panels.dialogs(uid, int(args[0]), await settings(uid), info, show)
+    if op == "download":
+        chat = int(args[0])
+        back = "dialogs:" + args[1]
+        records = (await rpc(uid, "overview", dialogs=True, chat=chat))["rows"]
+        if not records:
+            return await show(
+                tr("Диалог больше недоступен.", "Dialog no longer available."),
+                back=back,
+            )
+        row = records[0]
+        fmt = (
+            tr("ZIP с текстом и вложениями", "ZIP with text and attachments")
+            if row["media"]
+            else tr("Текстовый файл Markdown", "Markdown text file")
+        )
+        return await show(
+            "💬 "
+            + panels.clean(row["label"], chat)
+            + "\n"
+            + fmt
+            + tr(f" · Записей: {row['count']}", f" · Records: {row['count']}")
+            + "\n\n"
+            + tr(
+                "Пришлю расшифрованную переписку сюда, в личный чат с ботом. В группу файл не попадёт.",
+                "I’ll send both sides of the conversation here as a decrypted file. It won’t go to the group.",
+            ),
+            [
+                [
+                    (
+                        tr("📥 Получить файл", "📥 Get file"),
+                        guard.confirmation(uid, f"dialog:{chat}:{args[1]}"),
+                    )
+                ]
+            ],
+            back,
+        )
+    if op == "storage":
+        graphics = (await settings(uid))["graphics"]
+        dest = info.get("destination")
+        title = tr("Архивная группа", "Archive group")
+        if dest:
+            try:
+                title += " · " + (await bot.get_chat(dest)).title
+            except Exception:
+                title += " · " + str(dest)
+        else:
+            title += tr(" не подключена", " not connected")
+        return await show(
+            title
+            + "\n\n"
+            + tr(
+                "В группу поступают зашифрованные файлы удалённых входящих. Полные диалоги остаются на сервере.\n\nЧтобы назначить группу, добавьте туда бота и отправьте /destination.",
+                "The group receives encrypted files for deleted incoming messages. Full dialogs stay on the server.\n\nTo choose a group, add the bot there and send /destination.",
+            ),
+            [
+                [(tr("Проверить отправки", "Check deliveries"), "jobs")],
+                [
+                    (
+                        flags()["graphics"]
+                        + " · "
+                        + (tr("вкл", "on") if graphics else tr("выкл", "off")),
+                        f"ask:set:graphics:{int(not graphics)}",
+                    )
+                ],
+            ],
+            "cfg",
+        )
     if op == "limits":
         return await show(
             tr(
@@ -547,38 +649,58 @@ async def menu(bot, owner, uid, action="home", message_id=None):
             else ("markdown_threshold", [500, 1000, 2000, 4000])
         )
         return await show(
-            tr("Выберите значение", "Choose a value"),
+            tr("Сколько дней хранить записи?", "How many days should records be kept?")
+            if op == "days"
+            else tr(
+                "С какой длины текста присылать файл вместо сообщения? Выберите число символов.",
+                "How many characters should trigger delivery as a file?",
+            ),
             [[(str(v), f"ask:set:{field}:{v}") for v in values]],
             "cfg",
         )
     if op in ("cfg", "set"):
         cfg = await settings(uid, (args[0], int(args[1])) if op == "set" else None)
+        if op == "set" and args[0] == "dialog":
+            return await panels.dialogs(uid, 0, cfg, info, show)
         rows = [
-            [(f"{label} {'●' if cfg[k] else '○'}", f"ask:set:{k}:{int(not cfg[k])}")]
+            [
+                (
+                    label + " · " + (tr("вкл", "on") if cfg[k] else tr("выкл", "off")),
+                    f"ask:set:{k}:{int(not cfg[k])}",
+                )
+            ]
             for k, label in flags().items()
+            if k != "graphics"
         ]
-        rows.append(
-            [(tr("📅 Хранение", "📅 Retention"), "days"), ("Markdown", "threshold")]
-        )
-        rows.append([(tr("🛠 Сервер", "🛠 Server"), "server")])
         rows.extend(
             [
-                [(tr("👤 Диалоги и группы", "👤 Chats and groups"), "sources:0")],
-                [(tr("Проверить отправки", "Check deliveries"), "jobs")],
+                [(tr("Какие чаты сохранять", "Choose chats"), "sources:0")],
+                [(tr("Архивная группа", "Archive group"), "storage")],
+                [
+                    (
+                        tr(
+                            f"Хранить {cfg['retention_days']} дн.",
+                            f"Keep {cfg['retention_days']} days",
+                        ),
+                        "days",
+                    ),
+                    (f"Markdown · {cfg['markdown_threshold']}", "threshold"),
+                ],
+                [
+                    (tr("Язык", "Language"), "lang"),
+                    (tr("Сервер", "Server"), "server"),
+                    (tr("О боте", "About"), "about"),
+                ],
             ]
         )
-        return await show(
-            tr(
-                f"⚙️ Настройки\nГруппа {info['destination'] or 'не задана'} · /destination в группе\nХранение {cfg['retention_days']} дн. · /days число\nMarkdown от {cfg['markdown_threshold']} · /threshold число",
-                f"⚙️ Settings\nGroup {info['destination'] or 'unset'} · /destination in the group\nRetention {cfg['retention_days']} days · /days number\nMarkdown from {cfg['markdown_threshold']} · /threshold number",
-            ),
-            rows,
-        )
+        return await show(tr("⚙️ Настройки", "⚙️ Settings"), rows)
     raise ValueError
 
 
 def command(text):
     cmd, *args = (text or "").split() or [""]
+    if cmd == "/dialogs":
+        return "dialogs:0"
     if cmd in commands.SHORTCUTS:
         return commands.SHORTCUTS[cmd]
     if cmd == "/history":

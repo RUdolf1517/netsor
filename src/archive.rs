@@ -311,6 +311,20 @@ pub async fn handle(
             *output = Some(file);
             return Ok(json!({"after":cursor,"size":size}));
         }
+        "overview" if r["dialogs"] == true => {
+            type Summary = (i64, Option<Vec<u8>>, i64, i64, bool);
+            let rows: Vec<Summary> = query_as(
+                "SELECT e.chat,s.label,count(*),max(e.created),max(e.media)
+                 FROM entries e LEFT JOIN sources s ON s.chat=e.chat
+                 WHERE e.dialog AND e.created>unixepoch()-86400*(SELECT retention_days FROM settings)
+                 AND (?1=0 OR e.chat=?1)
+                 GROUP BY e.chat ORDER BY max(e.created) DESC,e.chat LIMIT 7 OFFSET ?2"
+            ).bind(chat).bind(offset).fetch_all(db).await?;
+            let rows:Vec<_>=rows.into_iter().map(|(chat,label,count,last,media)|{
+                json!({"chat":chat,"label":read_label(chat,label),"count":count,"last":last,"media":media})
+            }).collect();
+            return Ok(json!({"rows":rows}));
+        }
         "overview" => {
             let (total,active,size,media):(i64,i64,i64,i64)=query_as(
                 "SELECT (SELECT count(*) FROM sources WHERE active AND timed=0 AND (chat<0 OR (SELECT attested_at FROM config) IS NOT NULL)

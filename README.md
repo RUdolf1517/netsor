@@ -58,7 +58,7 @@ Both commands run code from `main` and use elevated privileges for deployment. [
 
 By default NETSOR ignores outgoing messages and keeps incoming messages in an encrypted 24-hour buffer. Only the last version received before a reported deletion enters the archive. Telegram does not identify who pressed Delete.
 
-Enable **Settings → Full dialogs** to retain both sides from then on. Choose **Settings → Chats and groups → Export** beside a chat for a single Markdown file or ZIP with attachments. See [storage limits and retention](docs/bot.md#storage).
+Enable **Full dialogs → Enable full dialogs** to retain both sides from then on. Choose **Full dialogs → select a chat → Get file** beside a chat for a single Markdown file or ZIP with attachments. See [storage limits and retention](docs/bot.md#storage).
 
 Only messages received before deletion can be recovered. Telegram does not provide a general deletion feed for ordinary groups. View-once and self-destructing content are excluded.
 
