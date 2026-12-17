@@ -20,3 +20,19 @@ jobs:
           sudo touch /etc/netsor/{bot,engine}.env
           sudo env RELEASE=ci APP_UID=10001 APP_GID=10001 docker compose --env-file /dev/null config --quiet
       - run: docker build -t netsor:ci . && scripts/test-image.sh netsor:ci
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 548a3e651513cdf9c9835249269f083d12649f6407b0d8e6e2841cead9c76df4
+          path: target/previous
+          persist-credentials: false
+      - name: Recover an alpha 3 archive after deleting its source database
+        shell: bash
+        run: |
+          fixture=$(mktemp -d)
+          cp target/debug/netsor-engine "$fixture/current"
+          cargo build --locked --manifest-path target/previous/Cargo.toml --target-dir target
+          export NETSOR_SHACHOFEN_BIN="$PWD/target/shachofen/release/shachofen"
+          NETSOR_ENGINE="$PWD/target/debug/netsor-engine" PYTHONPATH="$PWD/target/previous" \
+            .venv/bin/python -P tests/legacy_snapshot.py produce "$fixture"
+          NETSOR_ENGINE="$fixture/current" PYTHONPATH="$PWD" \
+            .venv/bin/python -P tests/legacy_snapshot.py consume "$fixture"
