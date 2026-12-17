@@ -1,0 +1,11 @@
+[Unit]
+Description=Check for verified NETSOR main builds
+
+[Timer]
+OnBootSec=15min
+OnUnitInactiveSec=6h
+RandomizedDelaySec=15min
+Unit=netsor-stage.service
+
+[Install]
+WantedBy=timers.target

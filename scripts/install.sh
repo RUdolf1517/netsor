@@ -84,4 +84,5 @@ printf '%s\n' "$release" > "$state/current"
 systemctl daemon-reload
 systemctl enable --now netsor-control.path "${units[@]}"
 scripts/install-backups.sh
+scripts/install-tools.sh
 echo "Installed $release. Check /server or sudo netsorctl status."

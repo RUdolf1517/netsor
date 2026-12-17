@@ -45,3 +45,31 @@ jobs:
           tar xOf "target/shachofen-$rev.tar.gz" "shachofen-$rev/sdk/shachofen.py" > "$work/shachofen.py"
           cargo build --locked --release --manifest-path "$work/Cargo.toml" --target-dir "$PWD/target/shachofen" -p shachofen-v2 --example shachofen-bridge
           PYTHONPATH="$work" .venv/bin/python -P tests/compare_sdk.py
+      - name: Package the verified Linux amd64 image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          docker tag netsor:ci "netsor:ci-$GITHUB_SHA"
+          docker save "netsor:ci-$GITHUB_SHA" | gzip -1 > "$RUNNER_TEMP/netsor.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: netsor-linux-amd64-${{ github.sha }}
+          path: ${{ runner.temp }}/netsor.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+  remote-backup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: sudo apt-get update && sudo apt-get install -y rclone python3-venv
+      - name: Verify encrypted S3 backup and download
+        run: |
+          python3 -m venv .remote
+          .remote/bin/pip install 'moto[server]>=5,<6'
+          .remote/bin/moto_server -H 127.0.0.1 -p 5000 >/dev/null 2>&1 &
+          server=$!
+          trap 'kill "$server"' EXIT
+          curl --retry 10 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:5000/ >/dev/null
+          PYTHONPATH="$PWD" .remote/bin/python -P tests/s3_roundtrip.py
