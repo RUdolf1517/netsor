@@ -47,6 +47,7 @@ pub enum Operation {
     Graphic,
     Ack,
     Retry,
+    RetryRender,
     Cleanup,
     DeferCleanup,
     Cleaned,
@@ -198,7 +199,7 @@ pub fn parse(line: &str) -> Result<Option<Request>, &'static str> {
     }
     let strings: &[&str] = match op {
         Save | Check | Deleted | Timer | Discover => &["origin"],
-        Mark | Erase | Restore | Graphic | Ack | Retry | History => &["id"],
+        Mark | Erase | Restore | Graphic | Ack | Retry | RetryRender | History => &["id"],
         PinSet | PinRemove | PinVerify => &["code"],
         InboxPut => &["payload"],
         _ => &[],

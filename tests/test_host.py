@@ -49,7 +49,13 @@ class Host(unittest.TestCase):
             (root / "controller").write_text(controller)
             for name, body in {
                 "sleep": "exit 0",
-                "systemctl": """if [[ $1 == start ]]; then
+                "mkdir": """if [[ -f fail-backup && $* == *backups* ]]; then exit 1; fi
+                exec /bin/mkdir "$@" """,
+                "ln": """if [[ -f fail-link && $* == */v2* ]]; then exit 1; fi
+                exec /bin/ln "$@" """,
+                "systemctl": """if [[ $1 == stop ]]; then
+                rmdir control/inbox/online 2>/dev/null || true
+                elif [[ $1 == start ]]; then
                 if [[ -f fail && $(readlink app/current) == */v2 ]]; then
                     echo broken > data/archive.db
                     exit 1
@@ -72,6 +78,16 @@ class Host(unittest.TestCase):
                     },
                     check=False,
                 ).returncode
+
+            online = state / "inbox/online"
+            online.mkdir()
+            for fault in ("fail-backup", "fail-link"):
+                (root / fault).touch()
+                self.assertNotEqual(dispatch("update-v2"), 0)
+                self.assertEqual((state / "result").read_text().strip(), "failed")
+                self.assertEqual((app / "current").resolve().name, "v1")
+                self.assertTrue(online.is_dir())
+                (root / fault).unlink()
 
             (root / "fail").touch()
             self.assertEqual(dispatch("update-v2"), 1)

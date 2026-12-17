@@ -10,6 +10,7 @@ pub enum Command<'a> {
     Graphic { id: &'a str, chat: i64, mid: i64 },
     Ack { id: &'a str, n: i64, mid: i64 },
     Retry { id: &'a str, n: Option<i64> },
+    RetryRender { id: &'a str },
     Uncertain,
     Cleanup,
     DeferCleanup { chat: i64, mid: i64 },
@@ -20,14 +21,27 @@ pub async fn handle(db: &SqlitePool, command: Command<'_>) -> Result<Value> {
     use Command::*;
     match command {
         Next => {
-            let row:Option<(String,i64,i64,Vec<u8>,i64,bool)>=query_as("SELECT entry,n,destination,pgn,created,graphics FROM parts p JOIN live_entries e ON p.entry=e.id CROSS JOIN config CROSS JOIN settings WHERE state=0 AND e.pending IS NULL  AND event IS NOT NULL AND destination IS NOT NULL ORDER BY p.rowid LIMIT 1").fetch_optional(db).await?;
+            let row:Option<(String,i64,i64,Vec<u8>,i64,bool)>=query_as("SELECT entry,n,destination,pgn,created,graphics FROM parts p JOIN live_entries e ON p.entry=e.id CROSS JOIN config CROSS JOIN settings WHERE state=0 AND p.render_due<=unixepoch() AND e.pending IS NULL  AND event IS NOT NULL AND destination IS NOT NULL ORDER BY p.rowid LIMIT 1").fetch_optional(db).await?;
             if let Some((id, n, dest, bytes, created, graphics)) = row {
                 // Rendering is isolated and may take seconds. Recheck the
                 // destination and expiry atomically before claiming delivery.
-                let bytes =
-                    tokio::task::spawn_blocking(move || crate::crypto::render(bytes)).await??;
+                let Ok(Ok(bytes)) =
+                    tokio::task::spawn_blocking(move || crate::crypto::render(bytes)).await
+                else {
+                    query(
+                        "UPDATE parts SET state=CASE WHEN render_failures>=2 THEN 3 ELSE 0 END,
+                           render_due=unixepoch()+CASE WHEN render_failures=0 THEN 10 ELSE 60 END,
+                           render_failures=render_failures+1
+                           WHERE entry=? AND n=? AND state=0 AND render_due<=unixepoch()",
+                    )
+                    .bind(id)
+                    .bind(n)
+                    .execute(db)
+                    .await?;
+                    return Ok(json!({"ok":true}));
+                };
                 let res =
-                    query("UPDATE parts SET state=1,dest=? WHERE entry=? AND n=? AND state=0 AND (SELECT destination FROM config)=? AND EXISTS(SELECT 1 FROM live_entries WHERE id=entry AND event IS NOT NULL)")
+                    query("UPDATE parts SET state=1,dest=?,render_failures=0,render_due=0 WHERE entry=? AND n=? AND state=0 AND render_due<=unixepoch() AND (SELECT destination FROM config)=? AND EXISTS(SELECT 1 FROM live_entries WHERE id=entry AND event IS NOT NULL)")
                         .bind(dest)
                         .bind(&id)
                         .bind(n)
@@ -66,12 +80,24 @@ pub async fn handle(db: &SqlitePool, command: Command<'_>) -> Result<Value> {
                 .execute(db)
                 .await?;
         }
+        RetryRender { id } => {
+            query(
+                "UPDATE parts SET state=0,render_failures=0,render_due=0 WHERE entry=? AND state=3",
+            )
+            .bind(id)
+            .execute(db)
+            .await?;
+        }
         Uncertain => {
+            let render: Vec<String> =
+                query_scalar("SELECT DISTINCT entry FROM parts WHERE state=3 LIMIT 10")
+                    .fetch_all(db)
+                    .await?;
             let ids: Vec<String> =
                 query_scalar("SELECT DISTINCT entry FROM parts WHERE state=1 LIMIT 10")
                     .fetch_all(db)
                     .await?;
-            return Ok(json!({"ids":ids}));
+            return Ok(json!({"ids":ids,"render":render}));
         }
         Cleanup => {
             let rows: Vec<(i64, i64)> = query_as(

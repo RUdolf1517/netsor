@@ -98,7 +98,7 @@ pub async fn report(db: &SqlitePool) -> Result<Value> {
     let (inbox, lost, uncertain, cleanup, rate): (i64, i64, i64, i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM inbox WHERE state='pending'),
                 (SELECT count(*) FROM inbox WHERE state IN ('failed','claimed')),
-                (SELECT count(*) FROM parts WHERE state=1),
+                (SELECT count(*) FROM parts WHERE state IN (1,3)),
                 (SELECT count(*) FROM cleanup),
                 (SELECT coalesce(sum(completed),0) FROM throughput WHERE minute>unixepoch()/60-5)",
     )

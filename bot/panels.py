@@ -81,6 +81,11 @@ async def archive(uid, root, op, args, show):
         rows = []
         if reader:
             marks = await rpc(uid, "mark", id=key)
+            if marks.get("missing_edit"):
+                text += "\n" + tr(
+                    "Это предыдущая версия. Правка недоступна.",
+                    "Previous version. The edit is unavailable.",
+                )
             if root and marks.get("album"):
                 rows.append(
                     [

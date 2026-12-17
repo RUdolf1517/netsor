@@ -54,6 +54,10 @@ pub async fn handle(db: &SqlitePool, uid: i64, root: bool, command: Command<'_>)
         if tag.is_some() && query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM over_quota WHERE chat=(SELECT chat FROM entries WHERE id=?))").bind(id).fetch_one(&mut *tx).await? {
             return Ok(json!({"error":"quota"}));
         }
+        let missing: bool = query_scalar("SELECT missing_edit IS NOT NULL FROM entries WHERE id=?")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
         let album: bool = root
             && query_scalar::<_, bool>("SELECT album IS NOT NULL FROM entries WHERE id=?")
                 .bind(id)
@@ -71,7 +75,7 @@ pub async fn handle(db: &SqlitePool, uid: i64, root: bool, command: Command<'_>)
             .transpose()?;
         tx.commit().await?;
         return Ok(
-            json!({"album":album,"favorite":favorite,"tag":tag.as_ref().and_then(|v|std::str::from_utf8(v).ok())}),
+            json!({"missing_edit":missing,"album":album,"favorite":favorite,"tag":tag.as_ref().and_then(|v|std::str::from_utf8(v).ok())}),
         );
     }
     let Command::Search {

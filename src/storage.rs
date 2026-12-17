@@ -9,6 +9,8 @@ use zeroize::Zeroizing;
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Command<'a> {
     Check {
+        edit_mid: Option<i64>,
+        edit_revision: Option<i64>,
         chat: i64,
         origin: &'a str,
         author: i64,
@@ -50,6 +52,7 @@ pub async fn handle(
             chat,
             origin,
             author,
+            ..
         }
         | Save {
             chat,
@@ -73,12 +76,42 @@ pub async fn handle(
         return Ok(json!({"allowed":false}));
     }
     match command {
-        Check { .. } => Ok(json!({"allowed":true})),
+        Check {
+            edit_mid,
+            edit_revision,
+            ..
+        } => {
+            // Commit the observed edit before Telegram download or quota checks.
+            if let (Some(mid), Some(revision)) = (edit_mid, edit_revision)
+                && author == chat
+            {
+                query(
+                    "UPDATE entries SET missing_edit=?4,
+                       event=CASE WHEN (SELECT edits FROM settings) THEN 'edited' ELSE event END,
+                       created=CASE WHEN event IS NULL AND (SELECT edits FROM settings)
+                                    THEN unixepoch() ELSE created END
+                       WHERE rowid=(SELECT max(rowid) FROM live_entries
+                         WHERE chat=?1 AND mid=?2 AND origin=?3)
+                       AND author=chat AND deleted_at IS NULL
+                       AND (dialog OR event IS NOT NULL OR created>unixepoch()-86400)
+                       AND NOT EXISTS(SELECT 1 FROM entries WHERE chat=?1 AND mid=?2
+                         AND origin=?3 AND revision=?4)",
+                )
+                .bind(chat)
+                .bind(mid)
+                .bind(origin)
+                .bind(revision)
+                .execute(&mut *tx)
+                .await?;
+            }
+            tx.commit().await?;
+            Ok(json!({"allowed":true}))
+        }
         Deleted { mid, .. } => {
             query(
                     "UPDATE entries SET deleted_at=unixepoch(),created=unixepoch(),event='deleted'
                     WHERE rowid=(SELECT max(rowid) FROM live_entries WHERE chat=? AND mid=? AND origin=?)
-                    AND author=chat AND deleted_at IS NULL AND (dialog OR event IS NOT NULL OR created>unixepoch()-86400) AND (SELECT deletions FROM settings)",
+                    AND author=chat AND deleted_at IS NULL AND missing_edit IS NULL AND (dialog OR event IS NOT NULL OR created>unixepoch()-86400) AND (SELECT deletions FROM settings)",
                 )
                 .bind(chat)
                 .bind(mid)
@@ -162,6 +195,9 @@ pub async fn handle(
             }
             if added > 0 {
                 if edited && author == chat {
+                    query("UPDATE entries SET missing_edit=NULL WHERE chat=? AND mid=? AND origin=? AND missing_edit=?")
+                        .bind(chat).bind(mid).bind(origin).bind(revision)
+                        .execute(&mut *tx).await?;
                     // Publish only the immediate predecessor and this revision.
                     // Exclude outgoing dialog records and expired capture buffers.
                     query("UPDATE entries SET event='edited',created=unixepoch()

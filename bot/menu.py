@@ -282,6 +282,7 @@ async def menu(bot, owner, uid, action="home", message_id=None):
         "grant",
         "source",
         "retry",
+        "retry_render",
         "set",
         "enable",
     ):
@@ -633,7 +634,7 @@ async def menu(bot, owner, uid, action="home", message_id=None):
                 )
             else:
                 prompt = tr("Порог Markdown — ", "Markdown threshold — ") + args[2]
-        elif task in ("erase", "restore", "retry", "dialog"):
+        elif task in ("erase", "restore", "retry", "retry_render", "dialog"):
             prompt = (
                 {
                     "erase": tr(
@@ -646,6 +647,9 @@ async def menu(bot, owner, uid, action="home", message_id=None):
                     "restore": tr(
                         "Отправить открытые данные в этот личный чат Telegram?",
                         "Send the decrypted content to this private Telegram chat?",
+                    ),
+                    "retry_render": tr(
+                        "Повторить сборку PGN?", "Retry PGN generation?"
                     ),
                     "retry": tr(
                         "Отправить ещё раз? Возможен дубль.",
@@ -891,10 +895,11 @@ async def menu(bot, owner, uid, action="home", message_id=None):
         )
     if op in ("sources", "pick", "assign"):
         return await panels.sources(uid, op, args, show)
-    if op == "retry":
-        await rpc(uid, "retry", id=args[0])
+    if op in ("retry", "retry_render"):
+        await rpc(uid, op, id=args[0])
         return await show(tr("Передано в очередь.", "Queued."))
     if op == "jobs":
+        jobs = await rpc(uid, "uncertain")
         return await show(
             tr(
                 "Сначала проверьте наличие файла в группе.",
@@ -902,7 +907,10 @@ async def menu(bot, owner, uid, action="home", message_id=None):
             ),
             [
                 [(key, "ask:retry:" + key)]
-                for key in (await rpc(uid, "uncertain"))["ids"]
+                for key in jobs["ids"]
+            ] + [
+                [("⚠ PGN · " + key, "ask:retry_render:" + key)]
+                for key in jobs.get("render", [])
             ],
             "cfg",
         )

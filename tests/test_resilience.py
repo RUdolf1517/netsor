@@ -79,6 +79,63 @@ cp in out
             while (await rpc(1, "status"))["pending"]:
                 await asyncio.sleep(0.05)
 
+    async def test_render_failure_isolated_until_manual_retry(self):
+        for mid in (1, 2):
+            await rpc(1, "save", **dict(self.src, mid=mid), data=self.data)
+            await rpc(1, "deleted", origin="fake", chat=2, mid=mid)
+            await self.ready()
+        db = sqlite3.connect(self.db)
+        self.addCleanup(db.close)
+        key, original = db.execute(
+            "SELECT entry,pgn FROM parts ORDER BY rowid LIMIT 1"
+        ).fetchone()
+        with db:
+            db.execute("UPDATE parts SET pgn=? WHERE entry=?", (b"NSV2\0broken", key))
+        self.assertNotIn("id", await rpc(1, "next"))
+        other = await rpc(1, "next")
+        self.assertNotEqual(other["id"], key)
+        await rpc(1, "ack", id=other["id"], n=other["n"], mid=55)
+        for _ in range(2):
+            with db:
+                db.execute("UPDATE parts SET render_due=0")
+            self.assertNotIn("id", await rpc(1, "next"))
+        await self.stop()
+        await self.boot()
+        self.assertEqual((await rpc(1, "uncertain"))["render"], [key])
+        with db:
+            db.execute("UPDATE parts SET pgn=? WHERE entry=?", (original, key))
+        await rpc(1, "retry_render", id=key)
+        self.assertEqual((await rpc(1, "next"))["id"], key)
+
+    async def test_failed_edit_preserves_predecessor(self):
+        from unittest.mock import AsyncMock
+
+        from aiogram.types import Message
+
+        from bot.records import capture
+
+        key = (await rpc(1, "save", **self.src, data=self.data))["id"]
+        msg = Message.model_validate({
+            "business_connection_id": "fake",
+            "chat": dict(id=2, type="private", first_name="Synthetic"),
+            "from": dict(id=2, is_bot=False, first_name="Synthetic"),
+            "message_id": 1,
+            "date": 1740000000,
+            "document": dict(file_id="file", file_unique_id="unique", file_size=20),
+        })
+        bot = AsyncMock()
+        bot.download.side_effect = OSError
+        with self.assertRaises(OSError):
+            await capture(bot, 1, msg, True, 11)
+        await self.ready()
+        await rpc(1, "deleted", origin="fake", chat=2, mid=1)
+        self.assertFalse((await rpc(1, "list", event="deleted"))["rows"])
+        self.assertEqual((await rpc(1, "list", event="edited"))["rows"][0][0], key)
+        self.assertTrue((await rpc(1, "mark", id=key))["missing_edit"])
+        self.assertEqual((await rpc(1, "restore", id=key))["data"], self.data)
+        await rpc(1, "save", **dict(self.src, revision=11), edited=True, data=self.data)
+        self.assertFalse((await rpc(1, "mark", id=key))["missing_edit"])
+
     async def test_edited_incoming_versions_and_deletion(self):
         from bot.ipc import settings
 

@@ -18,7 +18,7 @@ write_state() {
 }
 switch_release() {
     [[ $1 =~ ^[a-zA-Z0-9._-]+$ && $1 != .* && -d $app/releases/$1 ]] || return 1
-    ln -sfnT "$app/releases/$1" "$app/next"
+    ln -sfnT "$app/releases/$1" "$app/next" || return 1
     mv -Tf "$app/next" "$app/current"
 }
 stop_stack() {
@@ -58,13 +58,40 @@ if [[ $action == update ]]; then
     [[ -n $staged && $staged != "$current" && -d $app/releases/$staged ]] || { echo 'No staged release.' >&2; exit 1; }
 fi
 write_state result busy
-trap 'write_state result failed' ERR
+stopping=0
+recover_preparation() {
+    local rc=$?
+    trap - EXIT
+    set +e
+    if (( stopping )); then
+        # The candidate has never run. Never restore a partial snapshot.
+        if [[ $(readlink -f "$app/current") == "$app/releases/$current" ]] ||
+           switch_release "$current"; then
+            start_stack || echo 'Original stack failed to start' >&2
+        fi
+    fi
+    write_state result failed
+    exit "$rc"
+}
+trap recover_preparation EXIT
+if [[ $action == update ]]; then
+    backup=/var/backups/netsor/$(date -u +%Y%m%dT%H%M%S%NZ)-$current
+    mkdir -m700 "$backup"
+    python3 -I - "$db" "$backup" <<'PYSPACE'
+import os, shutil, sys
+db, backup = sys.argv[1:]
+data = os.path.dirname(db)
+size = sum(os.stat(p).st_size for p in (db, db+"-wal") if os.path.exists(p))
+shared = os.stat(data).st_dev == os.stat(backup).st_dev
+for path, copies in ((data, 2 if shared else 1), (backup, 1)):
+    if shutil.disk_usage(path).free < copies * size + 8 * 1024**2:
+        raise SystemExit("Insufficient space for snapshot")
+PYSPACE
+fi
+stopping=1
 stop_stack
 rmdir "$inbox/online" 2>/dev/null || true
 if [[ $action == update ]]; then
-    # Back up only while both processes are stopped. Keep the master key separate.
-    backup=/var/backups/netsor/$(date -u +%Y%m%dT%H%M%S%NZ)-$current
-    mkdir -m700 "$backup"
     if [[ -f $db ]]; then
         if ! runuser -u netsor -- python3 -I - "$db" > "$backup/archive.db" <<'PYBACKUP'
 import shutil,sqlite3,sys,tempfile
@@ -80,13 +107,13 @@ with tempfile.TemporaryDirectory(dir="/var/lib/netsor") as tmp:
         shutil.copyfileobj(f,sys.stdout.buffer)
 PYBACKUP
         then
-            start_stack || true
-            write_state result failed
             exit 1
         fi
     fi
     switch_release "$staged"
 fi
+trap - EXIT
+trap 'write_state result failed' ERR
 if start_stack; then
     if [[ $action == update ]]; then
         write_state current "$staged"

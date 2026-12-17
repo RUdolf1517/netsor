@@ -21,6 +21,7 @@ pub async fn allowed(db: &SqlitePool, uid: i64, op: &str) -> Result<bool, sqlx::
             | "label"
             | "candidates"
             | "uncertain"
+            | "retry_render"
             | "interactive"
             | "enable"
             | "history"
