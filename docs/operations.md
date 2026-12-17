@@ -76,8 +76,8 @@ the pinned Shachofen binary. Backups made from earlier compatible NETSOR1
 databases use the same decoder. The manifest includes only completed items.
 Queued data is preserved in the full SQLite copy.
 
-The encrypted manifest authenticates the database digest and ordered PGN
-hashes. Verification checks the snapshot bytes and SQLite integrity. A local
+The encrypted manifest authenticates the database digest and ordered encrypted part
+hashes. For compact records, an external PGN is repacked into the binary representation before hash comparison. Verification checks the snapshot bytes and SQLite integrity. A local
 export also verifies the decoded content. Test exports regularly. SQLite
 metadata is not encrypted by the snapshot tool. Old copies may restore
 deleted entries and contain queued events. Restrict access and lifetime.
@@ -114,13 +114,14 @@ If interrupted, repeat only the rotate command with the same arguments. Authenti
 
 ### Codec and worker options
 
-Set these in `/etc/netsor/engine.env` and restart. New records remember their pinned revision, PGN format, ECC and compression options. Legacy records default to V2 with ECC and compression off. The pinned SDK seal/open interface emits binary messages. The isolated CLI remains necessary for encrypted PGNs.
+Set these in `/etc/netsor/engine.env` and restart. New records remember their pinned revision, PGN format, ECC and compression options. Legacy records default to V2 with ECC and compression off. The pinned SDK seal/open interface emits binary messages. Keep the pinned CLI and its companion netsor-v2 together, including on offline recovery hosts. Legacy PGNs remain readable.
 
 | Variable | Default | Scope |
 | --- | --- | --- |
 | NETSOR_WORKERS | 1 | 1–4 concurrent encoding jobs. Start with one on small hosts. Each worker verifies every part before delivery. |
 | NETSOR_ECC | 0 | 0–8 parity records per eight chunks. Higher values increase storage. |
 | NETSOR_COMPRESS | 0 | Set to 1 for V2 Zstd compression. Compressed length is observable. |
+| NETSOR_COMPACT | 1 | Store new V2 records as binary and render PGN at delivery. Set 0 for direct CLI PGN storage. Existing rows keep their format. |
 | NETSOR_DEDUP | 0 | Set to 1 to share identical media blocks of at least 64 KiB within a single chat. Equality within the chat is observable. Each PGN remains independent. |
 
 ## Interrupted work and retries
@@ -199,3 +200,83 @@ restart after changing environment variables. Pending inbox events remain
 stored. Telegram retains unacknowledged updates only for a limited time.
 Archive retention still applies. The pressure flag lasts 90 seconds after
 a rejected request. Inspect disk, WAL and scratch usage before retrying.
+
+## Automatic staging
+
+This optional timer trusts the NETSOR main branch and its GitHub Actions
+workflow. Only enable it if you trust maintainers with host access. The
+stager checks a successful push run on the current main SHA, validates the
+source archive revision and rechecks main before staging. A digest check
+protects artifact integrity. It cannot protect against a compromised publisher.
+
+Install GitHub CLI and curl. Give root a dedicated read-only GitHub token
+with repository Contents and Actions read permission in
+`/etc/netsor/updates.env` as `GH_TOKEN=...` (mode 0600), or use a
+root login already configured for gh. Never put this token in bot.env.
+Install host tools on older installations from a trusted checkout.
+
+```bash
+sudo scripts/install-tools.sh
+sudo systemctl enable --now netsor-stage.timer
+sudo systemctl start netsor-stage.service
+sudo netsorctl status
+```
+
+The host checks every six hours and keeps an existing staged release.
+Docker on Linux amd64 downloads the CI image and validates GitHub's SHA-256
+digest before loading. Artifacts expire after seven days. Native mode uses
+the verified source revision and requires root's configured Rust toolchain,
+Python 3.12 and build dependencies. It builds with one Cargo job. Keep
+at least 2 GiB free and allow extra room for native builds. Use the manual
+installer if artifacts expire or you use another architecture.
+
+The owner selects **Install** in `/server` and confirms the displayed
+release. The host takes a snapshot first and reverts the database and
+release if startup fails. Stop checks with
+`sudo systemctl disable --now netsor-stage.timer`. Host scripts and units
+are maintained separately from application releases.
+
+## Encrypted S3 copies
+
+Install rclone from your system packages. Create a dedicated private S3
+bucket with a lifecycle policy and a restricted credential. Run
+`sudo rclone --config /etc/netsor/s3.conf config` on a private terminal.
+
+1. Add an S3 remote called **store**. Choose the provider and region, use
+   an HTTPS endpoint for compatible services and supply the bucket credentials.
+2. Add a **crypt** remote called **vault** targeting
+   `store:your-bucket/netsor`. Use standard filename encryption, encrypted
+   directory names and a long random crypt password. Enable a separate salt.
+3. Set `sudo chmod 600 /etc/netsor/s3.conf`. Store a secure offline copy of
+   this configuration and keep the NETSOR master key separately. Rclone
+   obscures credentials in its config file. Anyone reading it can recover them.
+
+After each successful scheduled snapshot, systemd starts netsor-s3 only if
+the config exists. It uploads archive.db followed by manifest.enc and checks
+the decrypted bytes by downloading them again. Budget for outbound transfer
+from the storage provider. Local rotation never deletes remote snapshots.
+Inspect `journalctl -u netsor-s3.service` for errors. To upload the latest
+snapshot again use `sudo systemctl start netsor-s3.service`. To stop remote
+copies move the config out of /etc/netsor.
+
+Restore on a trusted host using the same crypt configuration and the
+separately preserved NETSOR key. Use a new private destination.
+
+```bash
+umask 077
+rclone --config /secure/s3.conf lsf vault: --dirs-only
+rclone --config /secure/s3.conf copy "vault:$SNAPSHOT" /secure/recovered
+scripts/netsor-recovery verify /secure/recovered
+```
+
+Continue with offline recovery above. A remote bucket alone cannot decrypt
+the archive. Choose a remote retention policy that accounts for erased data
+and previous master keys.
+
+## Bot credentials
+
+When replacing a token through BotFather, run `sudo netsor-token` from
+a private interactive terminal. The tool checks the same bot identity with
+Telegram, replaces /etc/netsor/bot.env atomically and restarts the bot.
+Update any separate installation .env file privately. Never post tokens
+in messages, shell arguments or issue reports.

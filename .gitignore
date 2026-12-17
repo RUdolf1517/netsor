@@ -14,3 +14,7 @@ __pycache__/
 *.sqlite*
 *.bak
 .ruff_cache/
+
+# Host-only remote backup and release credentials
+s3.conf
+rclone.conf

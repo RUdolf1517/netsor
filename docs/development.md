@@ -23,7 +23,7 @@ For a Docker build run `scripts/codec-source.sh` first, then `docker build -t ne
 
 Python receives Telegram updates and sends bounded JSON frames over a Unix socket to Rust. The engine enforces permissions and stores settings, event indices and jobs in SQLite. The input ZIP holds metadata, entities, original text, optional Markdown and attachment bytes. AES-256-GCM protects queued data and wraps a random key per entry.
 
-The worker splits input into 3 MiB chunks. Each encrypted part contains a NETSOR1 header with record ID, sequence, total and SHA-256. Shachofen runs with --format v2 --ecc 0. Every part is decoded and compared byte for byte before publication. Failed jobs retry with increasing delays. The SDK binary format is separate from the CLI PGN carrier.
+The worker splits input into 3 MiB chunks. Each encrypted part contains a NETSOR1 header with record ID, sequence, total and SHA-256. The isolated netsor-v2 process uses the pinned Shachofen V2 Encoder with ECC 0 by default. Local parts have a five-byte NSV2 marker ending in NUL, then the upstream global header and authenticated records in wire order. The upstream carrier renders these records as PGN. Repacking the PGN must reproduce the original binary before delivery. Every part is decoded and compared byte for byte before publication. Failed jobs retry with increasing delays. The SDK binary format is separate from the CLI PGN carrier.
 
 A manual engine process requires NETSOR_OWNER_ID, NETSOR_RUNTIME_DIR and NETSOR_DATABASE_PATH. Add NETSOR_MASTER_KEY_FILE and an absolute NETSOR_SHACHOFEN_BIN for archive support. The bot reads .env and accepts NETSOR_BOT_TOKEN or NETSOR_BOT_TOKEN_FILE. Run both under the same dedicated UID. A standalone process has no VPS controls.
 
@@ -165,4 +165,20 @@ using the current recovery command. Both releases use the same pinned CLI.
 The separate SDK job step uses the matching shachofen-bridge example and
 Python adapter extracted from the checksum-verified source. It round-trips
 identical bytes with the same random key via both interfaces and checks that
-SDK open rejects the PGN carrier. Keep the CLI for archive compatibility.
+SDK open rejects the PGN carrier. Keep the CLI alongside netsor-v2 for archive compatibility. Measurements above predate compact storage.
+
+### Compact storage measurements
+
+[Hosted run 50128276574](https://github.com/RUdolf1517/netsor/actions/runs/50128276574)
+used 02bfef1 and the same 45,000,108-byte ZIP workload. SHA-256 matched
+after restoration in each case.
+
+| Limit | Local round trip | SQLite file bytes | Sampled RSS KiB | Scratch bytes |
+|---|---:|---:|---:|---:|
+| 512m | 5.56 s | 89,399,296 | 111,548 | 141,766,273 |
+| 1g | 5.31 s | 89,399,296 | 111,652 | 138,620,440 |
+
+The SQLite file includes pages freed after replacing the encrypted upload
+chunks. SQLite can reuse them. These measurements exclude PGN rendering
+and network transfer. Generating large chess files still consumes CPU and
+bandwidth when a destination is configured.

@@ -4,7 +4,7 @@
 
 **A self-hosted message archive for Telegram Business**
 
-Recover deleted incoming messages. Export two-sided conversations on request.<br>
+Recover deleted attachments and review incoming edits. Export two-sided conversations on request.<br>
 Your archive group receives encrypted chess games in PGN files.
 
 [![CI](https://github.com/RUdolf1517/netsor/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/RUdolf1517/netsor/actions/workflows/ci.yml)
@@ -51,22 +51,28 @@ Both commands run code from `main` and use elevated privileges for deployment. [
 
 | In the bot | What you can do |
 | --- | --- |
-| 📦 **Archive** | Find deleted incoming messages by date, chat or ID. Restore Markdown and media privately. |
+| 📦 **Archive** | Find deleted and edited incoming messages by date, chat or ID. Restore Markdown and media privately. |
 | 🔐 **Security** | Grant or revoke decryption access per chat. Authors can delete their own records. |
 | ⚙️ **Settings** | Set retention, Markdown threshold and optional chess diagrams. |
 | 🌐 **Language** | Switch between English and Russian with `/language`. |
 
-By default NETSOR ignores outgoing messages and keeps incoming messages in an encrypted 24-hour buffer. Only the last version received before a reported deletion enters the archive. Telegram does not identify who pressed Delete.
+By default NETSOR ignores outgoing messages and keeps incoming messages in an encrypted 24-hour buffer. An edit preserves the available original and the new revision. A deletion preserves the latest received version. Toggle each event separately in Settings. Telegram does not identify who pressed Delete.
 
 Enable **Full dialogs → Enable full dialogs** to retain both sides from then on. Choose **Full dialogs → select a chat → Get file** beside a chat for a single Markdown file or ZIP with attachments. See [storage limits and retention](docs/bot.md#storage).
 
 Only messages received before deletion can be recovered. Telegram does not provide a general deletion feed for ordinary groups. View-once and self-destructing content are excluded.
 
-**Find a message** with `/search`, add private tags or star important records. Enable text indexing in Settings for new records. Use `/dialogs` to export full conversations as Markdown, JSON or HTML. See the [bot guide](docs/bot.md#find-and-organize-deleted-messages).
+**Find a message** with `/search`, add private tags or star important records. Enable text indexing in Settings for new records. Use `/dialogs` to export full conversations as Markdown, JSON or HTML. See the [bot guide](docs/bot.md#find-and-organize-archived-messages).
 
 **Protect your archive.** Fresh installations schedule seven rotating daily snapshots. Keep a second copy off the VPS and store the key separately. See [backup and recovery](docs/operations.md#scheduled-backups).
 
+**Quick access** · `/edited` for changes · `/deleted` for deletions · `/media` for photos, video notes, voice notes and files.
+
+Local archives use compact encrypted Shachofen V2 records. NETSOR renders PGN files for delivery to the archive group. [Encrypted S3 copies](docs/operations.md#encrypted-s3-copies) are optional.
+
 ## Updates
+
+Use [automatic staging](docs/operations.md#automatic-staging) to download a verified GitHub build every six hours when available. Choose **Install** in `/server` to activate it. The host rolls back a failed startup.
 
 Prepare the latest version on the VPS while the current one keeps running:
 

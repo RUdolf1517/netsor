@@ -34,7 +34,7 @@ Use the private chat with the bot for controls. NETSOR follows your Telegram lan
 | `/agree` | Source group | Opt in as an author |
 | `/days 30` | Owner, private | Set retention to 1–3650 days |
 | `/threshold 2000` | Owner, private | Set Markdown threshold to 1–100000 characters |
-| `/grant USER_ID CHAT_ID` | Owner, private | Allow decryption of deleted records from one chat |
+| `/grant USER_ID CHAT_ID` | Owner, private | Allow decryption of archived records from one chat |
 | `/revoke USER_ID CHAT_ID` | Owner, private | Remove the grant |
 
 The bot syncs private command descriptions at startup in English and Russian. Telegram selects the menu language. Use /language for bot replies. The archive filters respect existing access rights.
@@ -57,18 +57,18 @@ The optional PIN locks after five minutes of inactivity. Five incorrect attempts
 
 Default capture ignores outgoing messages. Each eligible incoming message occupies a temporary AES-GCM encrypted slot for up to 24 hours after receipt or the latest edit. A deletion event within that window promotes the latest version to the Shachofen V2 archive. The sender is known but the deleting party is unknown. Unconfirmed legacy captures expire with the buffer. Existing backups have their own lifetime.
 
-**Full dialogs → Enable full dialogs** switches on retention of both sides and edits for all enabled private chats. Confirm consent for this scope first. Switching off stops new full captures. Saved versions expire under the configured retention policy. The owner can use **Full dialogs → select a chat → Get file** to receive one decrypted Markdown transcript or ZIP with media in the private bot chat. The file is assembled on demand in receipt order, up to 49,000,000 bytes. There is no history import. Full-dialog records stay encrypted locally with AES-GCM. Only deleted incoming records are converted to V2 PGN and sent to the archive group when deletion archiving is enabled.
+**Full dialogs → Enable full dialogs** switches on retention of both sides and edits for all enabled private chats. Confirm consent for this scope first. Switching off stops new full captures. Saved versions expire under the configured retention policy. The owner can use **Full dialogs → select a chat → Get file** to receive one decrypted Markdown transcript or ZIP with media in the private bot chat. The file is assembled on demand in receipt order, up to 49,000,000 bytes. There is no history import. Full-dialog records stay encrypted locally with AES-GCM. Incoming deletion and edit events follow their respective settings. The archive group receives encrypted V2 PGN files.
 
-This single-owner installation has one destination. Without a destination each ordinary private chat has 50 MiB for encrypted payloads and wrapped keys, including temporary data. Administrators are exempt. Setting a destination removes this limit installation-wide. Local copies remain necessary for recovery. SQLite indexes, reusable pages, WAL, snapshots and working memory are outside this quota. New records over quota are rejected. If PGN expansion exceeds quota, the encrypted original stays queued for hourly retry until space becomes available or retention expires.
+This single-owner installation has one destination. Without a destination each ordinary private chat has 50 MiB for encrypted payloads and wrapped keys, including temporary data. Administrators are exempt. Setting a destination removes this limit installation-wide. Local copies remain necessary for recovery. SQLite indexes, reusable pages, WAL, snapshots and working memory are outside this quota. New records over quota are rejected. If encrypted data exceeds quota, the encrypted original stays queued for hourly retry until space becomes available or retention expires.
 
 The poller retries unexpected handler errors up to five times before skipping the event. The receiver retains the Telegram offset until encrypted inbox storage succeeds. A six-minute progress timeout lets Docker or systemd restart the poller. This cannot recover updates that have expired on Telegram.
 
-## Find and organize deleted messages
+## Find and organize archived messages
 
-- **Settings → Text search** enables encrypted local indexing for future messages. Turn it off to remove the index. It does not backfill older records. Search covers only deleted incoming records the caller may decrypt.
+- **Settings → Text search** enables encrypted local indexing for future messages. Turn it off to remove the index. It does not backfill older records. Search covers deleted and edited incoming records the caller may decrypt.
 - Use `/search invoice` to match a substring of the original text, filename or one of your tags. Open **Deleted messages → Search** for a reminder. Searches inspect up to 500 records per page. Continue with **Next**. Query text is sent through Telegram and is held in bot memory for pagination for up to two minutes.
 - Open a record to toggle its star. Use **Favorites** to see your stars. `/tag ID travel` sets a private label. Send `/tag ID` to clear it. Tags work without text indexing.
-- The owner can open an album item and choose **Get album**. The ZIP contains available deleted items from that chat and album, sorted by Telegram date and message ID in the transcript. Older releases did not index album membership. Missing messages cannot be inferred. **Compare versions** includes stored edits when full capture was active.
+- The owner can open an album item and choose **Get album**. The ZIP contains available deleted items from that chat and album, sorted by Telegram date and message ID in the transcript. Older releases did not index album membership. Missing messages cannot be inferred. **Compare versions** includes retained versions from edit tracking or full capture.
 
 ## Export and privacy
 

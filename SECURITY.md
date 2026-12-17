@@ -9,6 +9,6 @@ NETSOR is experimental. Use synthetic data with explicit consent. Shachofen V2 h
 - A Business chat may have enabled auto-delete before connection. The bot cannot observe every client setting. Use chats without timers.
 - The host watcher consumes fixed maintenance requests. A compromised service UID can request restarts or activate a release already prepared by the host operator. Protect the checkout, deployment scripts, image tags, host configuration and release directories from that UID. Only build trusted revisions.
 
-If a token leaks, revoke it in BotFather. Stop NETSOR, replace both the installed token and any local copy, review account connections and access grants, then restart. Treat all database copies associated with a leaked master key as compromised. Use a separate database and new key for a fresh archive. Never overwrite the active key without a recovery plan.
+If a token leaks, revoke it in BotFather. Run `sudo netsor-token` privately to install the replacement and restart the bot, update any separate local copy, then review account connections and access grants. Treat all database copies associated with a leaked master key as compromised. Use a separate database and new key for a fresh archive. Never overwrite the active key without a recovery plan.
 
 Keep tokens, keys, .env files, archives, logs and memory dumps out of bug reports.
