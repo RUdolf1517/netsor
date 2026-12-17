@@ -143,7 +143,13 @@ pub async fn handle(
             }
             return Ok(ok);
         }
-        "mark" | "search" => return crate::catalog::handle(db, uid, root, &r).await,
+        "mark" | "search" => {
+            use serde::Deserialize;
+            let Ok(command) = crate::catalog::Command::deserialize(&r) else {
+                return Ok(json!({"error":"invalid"}));
+            };
+            return crate::catalog::handle(db, uid, root, command).await;
+        }
         "interactive" => return Ok(ok),
         "list" | "history" => {
             let history = op == "history";
@@ -262,101 +268,11 @@ pub async fn handle(
             tx.commit().await?;
         }
         "dialog" => {
-            ensure!(chat > 0);
-            if !security::unlocked(db, uid).await? {
-                return Ok(denied);
-            }
-            let scope = text("scope").unwrap_or("dialog");
-            ensure!(matches!(scope, "dialog" | "album" | "timeline"));
-            let reference = text("reference").unwrap_or("");
-            if let Some(ids) = r["verify"].as_array() {
-                let found:i64=query_scalar("SELECT count(*) FROM live_entries WHERE chat=? AND (dialog OR deleted_at IS NOT NULL) AND id IN(SELECT value FROM json_each(?))")
-                    .bind(chat).bind(serde_json::to_string(ids)?).fetch_one(db).await?;
-                if found != ids.len() as i64 {
-                    return Ok(denied);
-                }
-                return Ok(ok);
-            }
-            let after = num("after").unwrap_or(0);
-            if after == 0 && !security::reserve_restore(db, uid).await? {
-                return Ok(json!({"error":"limited"}));
-            }
-            type DialogRow = (i64, String, Vec<u8>, Option<Vec<u8>>);
-            let row: Option<DialogRow> = query_as(
-                "SELECT e.rowid,e.id,e.wrapped,e.pending FROM live_entries e
-                WHERE e.chat=?1 AND e.rowid>?2 AND e.created>=?3 AND e.created<?4
-                AND ((?5='dialog' AND e.dialog) OR EXISTS(
-                    SELECT 1 FROM live_entries a WHERE a.id=?6 AND a.deleted_at IS NOT NULL
-                    AND a.chat=e.chat AND a.origin=e.origin AND (
-                    (?5='album' AND e.album=a.album AND e.deleted_at IS NOT NULL)
-                    OR (?5='timeline' AND a.mid=e.mid AND (e.dialog OR e.deleted_at IS NOT NULL)))))
-                ORDER BY e.rowid LIMIT 1",
-            )
-            .bind(chat)
-            .bind(after)
-            .bind(num("start").unwrap_or(0))
-            .bind(num("end").unwrap_or(i64::MAX))
-            .bind(scope)
-            .bind(reference)
-            .fetch_optional(db)
-            .await?;
-            let Some((cursor, id, wrapped, pending)) = row else {
-                return Ok(ok);
+            use serde::Deserialize;
+            let Ok(command) = crate::dialog::Command::deserialize(&r) else {
+                return Ok(json!({"error":"invalid"}));
             };
-            let key = open(master()?, &id, &wrapped)?;
-            let mut file = tempfile::tempfile()?;
-            if let Some(bytes) = pending {
-                use sha2::{Digest, Sha256};
-                use std::io::Write;
-                if let Ok(plain) = open(&key, &id, &bytes) {
-                    file.write_all(&plain)?;
-                } else {
-                    let header = open(&key, &format!("stream:{id}"), &bytes)?;
-                    let (count, hash) = std::str::from_utf8(&header)?
-                        .split_once(' ')
-                        .ok_or(anyhow!("manifest"))?;
-                    let mut sha = Sha256::new();
-                    for n in 0..count.parse::<usize>()? {
-                        let plain = crate::blocks::load(db, &id, &key, n).await?;
-                        sha.update(&*plain);
-                        file.write_all(&plain)?;
-                    }
-                    ensure!(hex::encode(sha.finalize()) == hash);
-                }
-            } else {
-                let count: i64 = query_scalar("SELECT count(*) FROM parts WHERE entry=?")
-                    .bind(&id)
-                    .fetch_one(db)
-                    .await?;
-                let name = id.clone();
-                let pool = db.clone();
-                file = tokio::task::spawn_blocking(move || -> Result<std::fs::File> {
-                    let mut file = tempfile::tempfile()?;
-                    let load = |n: usize| {
-                        let part = query_scalar("SELECT pgn FROM parts WHERE entry=? AND n=?")
-                            .bind(&name)
-                            .bind(n as i64)
-                            .fetch_one(&pool);
-                        Ok(tokio::runtime::Handle::current().block_on(part)?)
-                    };
-                    decode(&name, &key, count as usize, load, &mut file)?;
-                    Ok(file)
-                })
-                .await??;
-            }
-            if !security::unlocked(db, uid).await?
-                || !query_scalar::<_, bool>(
-                    "SELECT EXISTS(SELECT 1 FROM live_entries WHERE id=? AND (dialog OR deleted_at IS NOT NULL))",
-                )
-                .bind(&id)
-                .fetch_one(db)
-                .await?
-            {
-                return Ok(denied);
-            }
-            let size = file.metadata()?.len();
-            *output = Some(file);
-            return Ok(json!({"after":cursor,"size":size,"id":id}));
+            return crate::dialog::handle(db, uid, command, output).await;
         }
         "overview" if r["dialogs"] == true => {
             type Summary = (i64, Option<Vec<u8>>, i64, i64, bool, Option<i64>);
@@ -474,39 +390,12 @@ pub async fn handle(
                 .collect();
             return Ok(json!({"rows":result}));
         }
-        "chat_days" => {
-            let days = num("days")?;
-            ensure!((0..=3650).contains(&days) && chat > 0);
-            let changed = query("UPDATE sources SET days=nullif(?,0) WHERE chat=?")
-                .bind(days)
-                .bind(chat)
-                .execute(db)
-                .await?;
-            if changed.rows_affected() != 1 {
-                return Ok(denied);
-            }
-        }
-        "grant" => {
-            let user = num("target")?;
-            ensure!(user > 0 && user != owner);
-            let hours = num("hours").unwrap_or(0);
-            ensure!((0..=8760).contains(&hours) && (hours == 0 || chat != 0));
-            let sql = match (chat, r["on"] == true) {
-                (0, true) => "INSERT OR IGNORE INTO admins(uid) VALUES(?1)",
-                (0, false) => "DELETE FROM admins WHERE uid=?1",
-                (_, true) => {
-                    "INSERT INTO grants(uid,chat,expires) VALUES(?1,?2,unixepoch()+3600*nullif(?3,0)) ON CONFLICT(chat,uid) DO UPDATE SET expires=excluded.expires"
-                }
-                (_, false) => "DELETE FROM grants WHERE uid=?1 AND chat=?2",
+        "grant" | "chat_days" => {
+            use serde::Deserialize;
+            let Ok(change) = crate::permissions::Change::deserialize(&r) else {
+                return Ok(json!({"error":"invalid"}));
             };
-            let mut q = query(sql).bind(user);
-            if chat != 0 {
-                q = q.bind(chat);
-                if r["on"] == true {
-                    q = q.bind(hours);
-                }
-            }
-            q.execute(db).await?;
+            return crate::permissions::apply(db, owner, change).await;
         }
         "alarm" => {
             let status = crate::health::report(db).await?;

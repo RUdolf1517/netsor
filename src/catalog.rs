@@ -6,12 +6,26 @@ use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use sqlx::{SqlitePool, query, query_as, query_scalar};
 
-pub async fn handle(db: &SqlitePool, uid: i64, root: bool, r: &Value) -> Result<Value> {
+#[derive(serde::Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Command<'a> {
+    Mark {
+        id: &'a str,
+        #[serde(borrow)]
+        tag: Option<&'a str>,
+        favorite: Option<bool>,
+    },
+    Search {
+        query: &'a str,
+        before: Option<i64>,
+    },
+}
+
+pub async fn handle(db: &SqlitePool, uid: i64, root: bool, command: Command<'_>) -> Result<Value> {
     let denied = json!({"error":"denied"});
     let allowed = "SELECT wrapped FROM live_entries e WHERE id=?1 AND deleted_at IS NOT NULL AND
         (?2 OR EXISTS(SELECT 1 FROM readers WHERE uid=?3 AND chat=e.chat))";
-    if r["op"] == "mark" {
-        let id = r["id"].as_str().unwrap_or_default();
+    if let Command::Mark { id, tag, favorite } = command {
         let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
         let Some(wrapped) = query_scalar::<_, Vec<u8>>(allowed)
             .bind(id)
@@ -23,7 +37,7 @@ pub async fn handle(db: &SqlitePool, uid: i64, root: bool, r: &Value) -> Result<
             return Ok(denied);
         };
         let key = open(master()?, id, &wrapped)?;
-        if let Some(tag) = r["tag"].as_str() {
+        if let Some(tag) = tag {
             ensure!(tag.len() <= 256);
             let value = if tag.is_empty() {
                 None
@@ -33,11 +47,11 @@ pub async fn handle(db: &SqlitePool, uid: i64, root: bool, r: &Value) -> Result<
             query("INSERT INTO marks(entry,uid,tag) VALUES(?,?,?) ON CONFLICT(entry,uid) DO UPDATE SET tag=excluded.tag")
                 .bind(id).bind(uid).bind(value).execute(&mut *tx).await?;
         }
-        if let Some(favorite) = r["favorite"].as_bool() {
+        if let Some(favorite) = favorite {
             query("INSERT INTO marks(entry,uid,favorite) VALUES(?,?,?) ON CONFLICT(entry,uid) DO UPDATE SET favorite=excluded.favorite")
                 .bind(id).bind(uid).bind(favorite).execute(&mut *tx).await?;
         }
-        if r["tag"].is_string() && query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM over_quota WHERE chat=(SELECT chat FROM entries WHERE id=?))").bind(id).fetch_one(&mut *tx).await? {
+        if tag.is_some() && query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM over_quota WHERE chat=(SELECT chat FROM entries WHERE id=?))").bind(id).fetch_one(&mut *tx).await? {
             return Ok(json!({"error":"quota"}));
         }
         let album: bool = root
@@ -60,13 +74,16 @@ pub async fn handle(db: &SqlitePool, uid: i64, root: bool, r: &Value) -> Result<
             json!({"album":album,"favorite":favorite,"tag":tag.as_ref().and_then(|v|std::str::from_utf8(v).ok())}),
         );
     }
-    let needle = r["query"]
-        .as_str()
-        .unwrap_or_default()
-        .trim()
-        .to_lowercase();
-    ensure!(!needle.is_empty() && needle.len() <= 512);
-    let mut before = r["before"].as_i64().unwrap_or(i64::MAX);
+    let Command::Search {
+        query: term,
+        before,
+    } = command
+    else {
+        return Ok(denied);
+    };
+    let needle = term.trim().to_lowercase();
+    ensure!(!needle.is_empty() && term.len() <= 512);
+    let mut before = before.unwrap_or(i64::MAX);
     let mut ids = Vec::new();
     type Row = (i64, String, Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>);
     // Decrypt bounded pages only. No plaintext index, filenames or query log.

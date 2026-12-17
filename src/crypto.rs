@@ -100,10 +100,34 @@ impl Profile {
         })
     }
 }
+// The engine owns this namespace only after binding the private IPC socket.
+// Offline recovery uses its own temporary directories, even if run concurrently.
+static ENGINE_SCRATCH: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+pub fn init_scratch(runtime: &std::path::Path) -> Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    let root = runtime.join("engine-scratch");
+    if !root.try_exists()? {
+        fs::DirBuilder::new().mode(0o700).create(&root)?;
+    }
+    ensure!(fs::symlink_metadata(&root)?.is_dir());
+    for entry in fs::read_dir(&root)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() && entry.file_name().to_string_lossy().starts_with("codec-")
+        {
+            fs::remove_dir_all(entry.path())?;
+        }
+    }
+    ENGINE_SCRATCH
+        .set(root)
+        .map_err(|_| anyhow!("duplicate scratch initialization"))
+}
+
 fn convert(key: &[u8], data: &[u8], profile: Option<Profile>) -> Result<Vec<u8>> {
+    let runtime = std::path::PathBuf::from(env::var("NETSOR_RUNTIME_DIR")?);
     let dir = tempfile::Builder::new()
         .prefix("codec-")
-        .tempdir_in(env::var("NETSOR_RUNTIME_DIR")?)?;
+        .tempdir_in(ENGINE_SCRATCH.get().unwrap_or(&runtime))?;
     let root = dir.path().canonicalize()?;
     fs::write(root.join("key"), key)?;
     fs::write(root.join("in"), data)?;
@@ -245,25 +269,28 @@ pub fn decode(
     Ok(())
 }
 async fn step(pool: &SqlitePool) -> Result<bool> {
-    sqlx::query("DELETE FROM inbox WHERE state<>'pending' AND created<=unixepoch()-172800")
-        .execute(pool)
-        .await?;
-    sqlx::query("DELETE FROM grants WHERE expires<=unixepoch()")
-        .execute(pool)
-        .await?;
-    sqlx::query("DELETE FROM audit_events WHERE created<=unixepoch()-86400*(SELECT retention_days FROM settings)").execute(pool).await?;
-    sqlx::query("DELETE FROM entries WHERE (dialog=0 AND deleted_at IS NULL AND created<=unixepoch()-86400) OR created<=unixepoch()-86400*coalesce((SELECT days FROM sources WHERE chat=entries.chat),(SELECT retention_days FROM settings))").execute(pool).await?;
     type Job = (String, Vec<u8>, Vec<u8>, u8, bool);
     let Some((id,wrapped,pending,ecc,compressed))=sqlx::query_as::<_,Job>(
         "UPDATE entries SET encoding=1,retry=unixepoch()+min(3600,10*(1<<min(9,failures))),failures=failures+1
-         WHERE rowid=(SELECT rowid FROM entries WHERE encoding=0 AND pending IS NOT NULL AND deleted_at IS NOT NULL
+         WHERE rowid=(SELECT rowid FROM live_entries WHERE encoding=0 AND pending IS NOT NULL AND deleted_at IS NOT NULL
          AND retry<=unixepoch() ORDER BY rowid LIMIT 1) RETURNING id,wrapped,pending,ecc,compressed")
         .fetch_optional(pool).await? else{return Ok(false)};
     let result = process_job(pool, &id, wrapped, pending, Profile { ecc, compressed }).await;
-    sqlx::query("UPDATE entries SET encoding=0 WHERE id=?")
-        .bind(id)
-        .execute(pool)
-        .await?;
+    // If SQLite is full or busy, retain ownership until the claim is released.
+    // Losing the identifier here would strand the job until a service restart.
+    loop {
+        match sqlx::query("UPDATE entries SET encoding=0 WHERE id=? AND encoding=1")
+            .bind(&id)
+            .execute(pool)
+            .await
+        {
+            Ok(_) => break,
+            Err(_) if pool.is_closed() => return Err(anyhow!("pool closed")),
+            Err(_) => {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            }
+        }
+    }
     result
 }
 async fn process_job(

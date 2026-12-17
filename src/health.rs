@@ -1,6 +1,7 @@
 use anyhow::Result;
 use serde_json::{Value, json};
 use sqlx::{SqlitePool, query_scalar};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -38,6 +39,7 @@ struct Budget {
     quota: u64,
     reserve: u64,
     scratch_reserve: u64,
+    shared_disk: bool,
 }
 
 impl Budget {
@@ -46,6 +48,7 @@ impl Budget {
         let scratch = env::var("NETSOR_RUNTIME_DIR")?;
         let wal = fs::metadata(format!("{path}-wal")).map_or(0, |m| m.len());
         Ok(Self {
+            shared_disk: fs::metadata(&path)?.dev() == fs::metadata(&scratch)?.dev(),
             db: fs::metadata(&path)?.len(),
             wal,
             disk: free(Path::new(&path))?,
@@ -58,7 +61,13 @@ impl Budget {
 
     fn fits(&self, growth: u64, scratch: u64) -> bool {
         let total = self.db.saturating_add(self.wal).saturating_add(growth);
-        (self.quota == 0 || total <= self.quota)
+        let shared_fits = !self.shared_disk
+            || self.disk
+                >= growth
+                    .saturating_add(scratch)
+                    .saturating_add(self.reserve.max(self.scratch_reserve));
+        shared_fits
+            && (self.quota == 0 || total <= self.quota)
             && self.disk >= self.reserve.saturating_add(growth)
             && self.scratch >= self.scratch_reserve.saturating_add(scratch)
     }
@@ -138,6 +147,7 @@ mod tests {
             quota: 30,
             reserve: 4,
             scratch_reserve: 1,
+            shared_disk: false,
         };
         assert!(b.fits(6, 6));
         assert!(!b.fits(7, 0));
@@ -146,6 +156,9 @@ mod tests {
         assert!(!b.fits(6, 6));
         b.quota = 0;
         assert!(b.fits(6, 6));
+        b.shared_disk = true;
+        assert!(!b.fits(6, 1));
+        assert!(b.fits(5, 1));
         b.disk -= 1;
         assert!(!b.fits(6, 6));
     }

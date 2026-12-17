@@ -2,9 +2,11 @@ mod archive;
 mod blocks;
 mod catalog;
 mod crypto;
+mod dialog;
 mod health;
 mod inbox;
 mod jobs;
+mod maintenance;
 mod permissions;
 mod protocol;
 mod recovery;
@@ -168,6 +170,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let listener = UnixListener::bind(&path)?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    crypto::init_scratch(&dir)?;
     let pool = SqlitePool::connect_with(
         SqliteConnectOptions::new()
             .filename(env::var("NETSOR_DATABASE_PATH")?)
@@ -216,6 +219,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         sqlx::query("UPDATE entries SET encoding=0 WHERE encoding=1")
             .execute(&pool)
             .await?;
+        tokio::spawn(maintenance::run(pool.clone()));
         for _ in 0..workers {
             tokio::spawn(crypto::worker(pool.clone()));
         }

@@ -138,6 +138,37 @@ cp in out
             with self.assertRaises(PermissionError):
                 await asyncio.wait_for(task, 5)
 
+    async def test_worker_releases_claim_after_storage_recovers(self):
+        with sqlite3.connect(self.db) as db:
+            db.execute("""
+                CREATE TRIGGER block_release BEFORE UPDATE OF encoding ON entries
+                WHEN old.encoding=1 AND new.encoding=0
+                BEGIN SELECT RAISE(ABORT,'simulated pressure'); END
+            """)
+        await rpc(1, "save", **self.src, data=self.data)
+        await rpc(1, "deleted", origin="fake", chat=2, mid=1)
+        await self.ready()
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT encoding FROM entries").fetchone(), (1,))
+            db.execute("DROP TRIGGER block_release")
+        async with asyncio.timeout(10):
+            while True:
+                with sqlite3.connect(self.db) as db:
+                    if db.execute("SELECT encoding FROM entries").fetchone() == (0,):
+                        break
+                await asyncio.sleep(0.1)
+
+    async def test_restart_clears_only_engine_codec_scratch(self):
+        await self.stop()
+        stale = self.root / "engine-scratch" / "codec-interrupted"
+        stale.mkdir()
+        (stale / "key").write_bytes(os.urandom(32))
+        other = self.root / "codec-offline"
+        other.mkdir()
+        await self.boot()
+        self.assertFalse(stale.exists())
+        self.assertTrue(other.is_dir())
+
     async def test_backpressure_and_redelivery(self):
         await rpc(1, "inbox_put", update_id=10, payload="synthetic")
         await self.stop()
@@ -411,6 +442,7 @@ cp in out
             (8, 3, "a"),
             (9, 4, "b"),
             (10, 5, "a"),
+            (6, 6, "a"),
         ):
             item = await rpc(
                 1,
@@ -420,7 +452,7 @@ cp in out
                 data=self.data,
             )
             keys.append(item["id"])
-        for mid in (7, 8, 9):
+        for mid in (7, 8, 9, 6):
             await rpc(1, "deleted", origin="fake", chat=2, mid=mid)
         await self.ready()
         self.assertTrue((await rpc(1, "mark", id=keys[1]))["album"])
@@ -444,7 +476,7 @@ cp in out
                 found.append(result["id"])
             return found
 
-        self.assertEqual(await collect("album"), keys[1:3])
+        self.assertEqual(await collect("album"), [keys[5], *keys[1:3]])
         self.assertEqual(await collect("timeline"), keys[:2])
         await rpc(2, "erase", id=keys[0])
         with self.assertRaises(PermissionError):
