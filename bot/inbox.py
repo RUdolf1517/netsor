@@ -54,7 +54,11 @@ async def receive_loop(bot, owner, allowed, wake, watchdog):
                     owner,
                     "inbox_put",
                     update_id=update.update_id,
-                    payload=update.model_dump_json(exclude_none=True, by_alias=True),
+                    # Omitted Telegram fields can have aiogram Default sentinels
+                    # (notably link previews). Persist only the received fields.
+                    payload=update.model_dump_json(
+                        exclude_unset=True, exclude_none=True, by_alias=True
+                    ),
                 )
                 offset = update.update_id + 1
                 wake.set()
@@ -64,8 +68,10 @@ async def receive_loop(bot, owner, allowed, wake, watchdog):
                 asyncio.get_running_loop().time() + 360 + error.retry_after
             )
             await asyncio.sleep(error.retry_after + 1)
-        except Exception:
-            logging.warning("Inbox unavailable; Telegram offset retained")
+        except Exception as error:
+            logging.warning(
+                "Inbox unavailable (%s); Telegram offset retained", type(error).__name__
+            )
             await asyncio.sleep(5)
 
 

@@ -147,6 +147,29 @@ class Telegram(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(replay.original.update_id, 9)
             self.assertEqual(replay.business_message.from_user.id, 2)
 
+    async def test_partial_link_preview_does_not_block_next_event(self):
+        import asyncio
+
+        from bot.inbox import Work, receive
+
+        first = message(text="synthetic", link_preview_options={"is_disabled": False})
+        batch = [
+            Update(update_id=9, business_message=first),
+            Update(update_id=10, edited_business_message=message(text="revision")),
+        ]
+        bot = AsyncMock()
+        bot.get_updates.side_effect = [batch, asyncio.CancelledError()]
+        with patch("bot.inbox.rpc", new_callable=AsyncMock) as call:
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(receive(bot, 1, [], asyncio.Event()), 2)
+            self.assertEqual(call.await_count, 2)
+            self.assertEqual(bot.get_updates.await_args.kwargs["offset"], 11)
+            payload = call.await_args_list[0].kwargs["payload"]
+            preview = json.loads(payload)["business_message"]["link_preview_options"]
+            self.assertEqual(preview, {"is_disabled": False})
+            self.assertFalse(Work(1, payload).business_message.link_preview_options.is_disabled)
+            self.assertEqual(Work(2, call.await_args.kwargs["payload"]).original.update_id, 10)
+
     async def test_receipt_outage_retains_offset(self):
         import asyncio
 
