@@ -1,6 +1,7 @@
 use crate::{crypto::*, security};
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{SqlitePool, query, query_as, query_scalar};
 
@@ -17,8 +18,39 @@ type ArchiveRow = (
     i64,
 );
 
-fn protect_label(chat: i64, r: &Value) -> Result<Option<Vec<u8>>> {
-    let Some(name) = r["label"].as_str() else {
+// Borrow metadata from the validated frame. Do not copy attachment payloads.
+#[derive(Deserialize)]
+struct Fields<'a> {
+    user_id: i64,
+    op: &'a str,
+    #[serde(default)]
+    chat: i64,
+    #[serde(default)]
+    offset: i64,
+    #[serde(default)]
+    id: &'a str,
+    #[serde(default)]
+    event: &'a str,
+    #[serde(default)]
+    date: &'a str,
+    #[serde(default)]
+    code: &'a str,
+    #[serde(default)]
+    media: bool,
+    #[serde(default)]
+    favorite: bool,
+    #[serde(default)]
+    stream: bool,
+    #[serde(default)]
+    dialogs: bool,
+    on: Option<bool>,
+    lang: Option<&'a str>,
+    origin: Option<&'a str>,
+    label: Option<&'a str>,
+}
+
+fn protect_label(chat: i64, label: Option<&str>) -> Result<Option<Vec<u8>>> {
+    let Some(name) = label else {
         return Ok(None);
     };
     let name: String = name.chars().filter(|c| !c.is_control()).take(80).collect();
@@ -44,14 +76,18 @@ pub async fn handle(
     reader: &mut tokio::io::BufReader<&mut tokio::net::UnixStream>,
     output: &mut Option<std::fs::File>,
 ) -> Result<Value> {
-    let num = |key: &str| r[key].as_i64().ok_or(anyhow!("integer"));
-    let text = |key: &str| r[key].as_str().ok_or(anyhow!("text"));
-    let uid = num("user_id")?;
-    let chat = num("chat").unwrap_or(0);
-    let op = text("op")?;
+    let Ok(fields) = Fields::deserialize(&r) else {
+        return Ok(json!({"error":"invalid"}));
+    };
+    let Fields {
+        user_id: uid,
+        chat,
+        op,
+        offset,
+        ..
+    } = fields;
     let root = uid == owner;
     if op.starts_with("inbox_") || op == "cleanup_retry" {
-        use serde::Deserialize;
         if !root {
             return Ok(json!({"error":"denied"}));
         }
@@ -70,7 +106,7 @@ pub async fn handle(
         op,
         "pin_state" | "pin_set" | "pin_verify" | "pin_remove" | "lock"
     ) {
-        return security::pin(db, uid, owner, op, &r).await;
+        return security::pin(db, uid, owner, op, fields.code).await;
     }
     if !crate::permissions::allowed(db, uid, op).await? {
         return Ok(denied);
@@ -82,10 +118,9 @@ pub async fn handle(
             .execute(db)
             .await?;
     }
-    let offset = num("offset").unwrap_or(0).max(0);
     match op {
         "language" => {
-            if let Some(lang) = r["lang"].as_str() {
+            if let Some(lang) = fields.lang {
                 ensure!(matches!(lang, "ru" | "en"));
                 query("INSERT INTO languages(uid,lang) VALUES(?,?) ON CONFLICT(uid) DO UPDATE SET lang=excluded.lang")
                     .bind(uid).bind(lang).execute(db).await?;
@@ -109,7 +144,7 @@ pub async fn handle(
                 json!({"admin":admin,"reader":query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM readers WHERE uid=?)").bind(uid).fetch_one(db).await?})
             });
         }
-        "consent" if chat == uid && r["on"] == false => {
+        "consent" if chat == uid && fields.on == Some(false) => {
             let mut tx = db.begin().await?;
             query("UPDATE sources SET active=0,consent=0 WHERE chat=?")
                 .bind(uid)
@@ -120,7 +155,7 @@ pub async fn handle(
             return Ok(ok);
         }
         "consent" if chat < 0 => {
-            let sql = if r["on"] == true {
+            let sql = if fields.on == Some(true) {
                 "INSERT OR IGNORE INTO authors(chat,uid) VALUES(?,?)"
             } else {
                 "DELETE FROM authors WHERE chat=? AND uid=?"
@@ -130,7 +165,7 @@ pub async fn handle(
         }
         "source" if root || (admin && chat < 0) => {
             ensure!(chat != 0);
-            let on = r["on"] == true;
+            let on = fields.on == Some(true);
             if chat > 0 {
                 let changed=query("UPDATE sources SET active=? WHERE chat=? AND NOT EXISTS(SELECT 1 FROM withdrawals WHERE chat=?)")
                     .bind(on).bind(chat).bind(chat).execute(db).await?;
@@ -138,13 +173,12 @@ pub async fn handle(
                     return Ok(denied);
                 }
             } else {
-                let label = protect_label(chat, &r)?;
+                let label = protect_label(chat, fields.label)?;
                 query("INSERT INTO sources(chat,active,label) VALUES(?,?,?) ON CONFLICT(chat) DO UPDATE SET active=excluded.active,label=coalesce(excluded.label,label)").bind(chat).bind(on).bind(label).execute(db).await?;
             }
             return Ok(ok);
         }
         "mark" | "search" => {
-            use serde::Deserialize;
             let Ok(command) = crate::catalog::Command::deserialize(&r) else {
                 return Ok(json!({"error":"invalid"}));
             };
@@ -153,9 +187,9 @@ pub async fn handle(
         "interactive" => return Ok(ok),
         "list" | "history" => {
             let history = op == "history";
-            let id = text("id").unwrap_or("");
-            let event = text("event").unwrap_or("");
-            let day = text("date").unwrap_or("");
+            let id = fields.id;
+            let event = fields.event;
+            let day = fields.date;
             // Both the reference and each returned version must be visible to this user.
             let rows: Vec<ArchiveRow>=query_as(
                 "SELECT id,chat,created,CASE WHEN deleted_at IS NOT NULL THEN 'deleted' ELSE event END,
@@ -173,7 +207,7 @@ pub async fn handle(
                  AND (?7='' OR date(created,'unixepoch')=?7) AND (NOT ?8 OR media)
                  ORDER BY rowid DESC LIMIT 6 OFFSET ?9")
                 .bind(uid).bind(root).bind(chat).bind(event).bind(history).bind(id)
-                .bind(day).bind(r["media"]==true).bind(offset).bind(r["favorite"]==true).fetch_all(db).await?;
+                .bind(day).bind(fields.media).bind(offset).bind(fields.favorite).fetch_all(db).await?;
             return Ok(json!({"rows":rows}));
         }
         "erase_mine" => {
@@ -196,7 +230,7 @@ pub async fn handle(
         }
         "erase" => {
             let deleted = query("DELETE FROM entries WHERE id=? AND (author=? OR ?)")
-                .bind(text("id")?)
+                .bind(fields.id)
                 .bind(uid)
                 .bind(root)
                 .execute(db)
@@ -211,7 +245,7 @@ pub async fn handle(
             return Ok(ok);
         }
         "restore" => {
-            let id = text("id")?.to_owned();
+            let id = fields.id.to_owned();
             let Some(wrapped)=query_scalar::<_,Vec<u8>>("SELECT wrapped FROM live_entries WHERE id=? AND deleted_at IS NOT NULL AND pending IS NULL AND (? OR EXISTS(SELECT 1 FROM readers g WHERE g.uid=? AND g.chat=live_entries.chat))").bind(&id).bind(root).bind(uid).fetch_optional(db).await? else{return Ok(denied)};
             if !security::reserve_restore(db, uid).await? {
                 return Ok(json!({"error":"limited"}));
@@ -241,7 +275,7 @@ pub async fn handle(
             if !valid || !security::unlocked(db, uid).await? {
                 return Ok(denied);
             }
-            if r["stream"] == true {
+            if fields.stream {
                 let size = file.metadata()?.len();
                 *output = Some(file);
                 return Ok(json!({"size":size}));
@@ -268,13 +302,12 @@ pub async fn handle(
             tx.commit().await?;
         }
         "dialog" => {
-            use serde::Deserialize;
             let Ok(command) = crate::dialog::Command::deserialize(&r) else {
                 return Ok(json!({"error":"invalid"}));
             };
             return crate::dialog::handle(db, uid, command, output).await;
         }
-        "overview" if r["dialogs"] == true => {
+        "overview" if fields.dialogs => {
             type Summary = (i64, Option<Vec<u8>>, i64, i64, bool, Option<i64>);
             let rows: Vec<Summary> = query_as(
                 "SELECT e.chat,s.label,count(*),max(e.created),max(e.media),s.days
@@ -325,17 +358,17 @@ pub async fn handle(
         "timer" => {
             query("INSERT INTO sources(chat,active,timed) SELECT ?2,(SELECT NOT opt_in FROM settings),?1 WHERE ?2>0 AND (SELECT connection FROM config)=?3
                 AND NOT EXISTS(SELECT 1 FROM withdrawals WHERE chat=?2)
-                ON CONFLICT(chat) DO UPDATE SET timed=excluded.timed").bind(r["on"]==true).bind(chat).bind(text("origin")?).execute(db).await?;
+                ON CONFLICT(chat) DO UPDATE SET timed=excluded.timed").bind(fields.on == Some(true)).bind(chat).bind(fields.origin).execute(db).await?;
             query("UPDATE sources SET timed=? WHERE chat=? AND chat<0 AND ?=''")
-                .bind(r["on"] == true)
+                .bind(fields.on == Some(true))
                 .bind(chat)
-                .bind(text("origin")?)
+                .bind(fields.origin)
                 .execute(db)
                 .await?;
         }
         "connect" => {
             query("UPDATE config SET connection=?")
-                .bind(r["origin"].as_str())
+                .bind(fields.origin)
                 .execute(db)
                 .await?;
         }
@@ -348,7 +381,7 @@ pub async fn handle(
         }
         "discover" => {
             ensure!(chat > 0);
-            let name = protect_label(chat, &r)?;
+            let name = protect_label(chat, fields.label)?;
             query(
                 "INSERT INTO sources(chat,label,active) SELECT ?1,?2,(SELECT NOT opt_in FROM settings) WHERE (SELECT connection FROM config)=?3
                 AND NOT EXISTS(SELECT 1 FROM withdrawals WHERE chat=?1)
@@ -357,7 +390,7 @@ pub async fn handle(
             )
             .bind(chat)
             .bind(name)
-            .bind(text("origin")?)
+            .bind(fields.origin)
             .execute(db)
             .await?;
         }
@@ -391,7 +424,6 @@ pub async fn handle(
             return Ok(json!({"rows":result}));
         }
         "grant" | "chat_days" => {
-            use serde::Deserialize;
             let Ok(change) = crate::permissions::Change::deserialize(&r) else {
                 return Ok(json!({"error":"invalid"}));
             };
@@ -405,14 +437,12 @@ pub async fn handle(
         }
         "metrics" => return crate::health::report(db).await,
         "check" | "save" | "deleted" => {
-            use serde::Deserialize;
             let Ok(command) = crate::storage::Command::deserialize(&r) else {
                 return Ok(json!({"error":"invalid"}));
             };
             return crate::storage::handle(db, command, reader).await;
         }
         _ => {
-            use serde::Deserialize;
             let Ok(command) = crate::jobs::Command::deserialize(&r) else {
                 return Ok(json!({"error":"invalid"}));
             };

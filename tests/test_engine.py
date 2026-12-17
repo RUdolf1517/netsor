@@ -73,6 +73,12 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
                 await request(user_id=123, op="metrics", version=999)
             with self.assertRaises(ValueError):
                 await rpc(123, "save", chat="invalid")
+            # A malformed filter must never expand to the full archive.
+            for field in ("chat", "event", "date", "id"):
+                with self.assertRaises(ValueError):
+                    await rpc(123, "list", **{field: []})
+            with self.assertRaises(ValueError):
+                await rpc(123, "overview", dialogs="false")
             with self.assertRaises(PermissionError):
                 await rpc(456, "metrics")
             self.assertTrue((await rpc(123, "metrics"))["pressure"])

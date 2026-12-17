@@ -17,7 +17,7 @@ pub async fn unlocked(db: &SqlitePool, uid: i64) -> Result<bool, sqlx::Error> {
     .await
 }
 
-pub async fn pin(db: &SqlitePool, uid: i64, owner: i64, op: &str, input: &Value) -> Result<Value> {
+pub async fn pin(db: &SqlitePool, uid: i64, owner: i64, op: &str, input: &str) -> Result<Value> {
     let _guard = PIN_CHECK.lock().await;
     let mut row=query_as::<_,(Vec<u8>,i64,i64)>("SELECT verifier,max(0,blocked_until-unixepoch()),max(0,unlocked_until-unixepoch()) FROM pins WHERE uid=?")
         .bind(uid).fetch_optional(db).await?;
@@ -39,7 +39,7 @@ pub async fn pin(db: &SqlitePool, uid: i64, owner: i64, op: &str, input: &Value)
     {
         return Ok(json!({"ok":false,"wait":wait}));
     }
-    let code = Zeroizing::new(input["code"].as_str().unwrap_or("").to_string());
+    let code = Zeroizing::new(input.to_owned());
     ensure!(code.len() == 6 && code.bytes().all(|n| n.is_ascii_digit()));
     let context = format!("netsor:pin:{uid}");
     let event = if op == "pin_set" {

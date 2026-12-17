@@ -188,6 +188,22 @@ cp in out
         await self.ready()
         self.assertEqual((await rpc(1, "status"))["count"], 1)
 
+    async def test_disconnected_upload_rolls_back(self):
+        reader, writer = await asyncio.open_unix_connection(self.root / "engine.sock")
+        frame = dict(user_id=1, op="save", size=4_000_000, **self.src)
+        writer.write(json.dumps(frame).encode() + b"\n")
+        self.assertTrue(json.loads(await reader.readline())["ready"])
+        writer.write(b"a" * 3_200_000)
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+        # The next write must wait for the interrupted transaction to finish.
+        await rpc(1, "inbox_put", update_id=999, payload="fence")
+        with sqlite3.connect(self.db) as db:
+            for table in ("entries", "chunks", "parts"):
+                self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
+        self.assertEqual((await rpc(1, "save", **self.src, data=self.data))["added"], 1)
+
     async def test_delete_while_upload_is_open(self):
         reader, writer = await asyncio.open_unix_connection(self.root / "engine.sock")
         frame = dict(user_id=1, op="save", size=3, **self.src)
@@ -348,6 +364,23 @@ cp in out
                 self.assertEqual(
                     db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0
                 )
+
+    async def test_erasure_and_snapshot_lifetime(self):
+        from bot import recovery
+
+        self.enterContext(patch.dict(os.environ, NETSOR_ENGINE="target/debug/netsor-engine"))
+        entry = (await rpc(1, "save", **self.src, data=self.data))["id"]
+        await rpc(1, "deleted", origin="fake", chat=2, mid=1)
+        await self.ready()
+        root = self.root / "backups"
+        previous = recovery.backup(self.db, root, 1)
+        await rpc(2, "consent", chat=2, on=False)
+        await rpc(2, "erase_mine")
+        self.assertFalse((await rpc(1, "check", chat=2, author=2, origin="fake"))["allowed"])
+        self.assertIn(entry, recovery.verify(previous)["records"])
+        current = recovery.backup(self.db, root, 1)
+        self.assertFalse(previous.exists())
+        self.assertNotIn(entry, recovery.verify(current)["records"])
 
     async def test_chat_days_and_live_permissions(self):
         await rpc(1, "chat_days", chat=2, days=1)

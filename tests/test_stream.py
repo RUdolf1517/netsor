@@ -10,6 +10,13 @@ from bot.ipc import rpc
 
 
 class Stream(unittest.IsolatedAsyncioTestCase):
+    async def test_length_checked_before_connect(self):
+        with patch("bot.ipc.asyncio.open_unix_connection") as connect:
+            for size in (-1, 0, 1, 3, 46 * 1024 * 1024 + 1):
+                with self.assertRaises(ValueError):
+                    await rpc(1, "save", size=size, upload=io.BytesIO(b"ab"))
+            connect.assert_not_called()
+
     async def test_binary_frames(self):
         data = bytes(range(256)) * 1025
         received = []
