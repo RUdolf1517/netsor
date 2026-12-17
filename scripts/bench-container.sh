@@ -5,7 +5,7 @@ image=${1:?image}
 limit=${2:?memory}
 job=${3:?workload}
 [[ $limit == 512m || $limit == 1g ]]
-[[ $job == inbox || $job == media ]]
+[[ $job == inbox || $job == media || $job == codec ]]
 docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
   --memory "$limit" --memory-swap "$limit" \
   -v "$PWD/tests/bench_$job.py:/app/workload.py:ro" \

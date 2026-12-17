@@ -1,0 +1,29 @@
+name: Codec comparison
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        memory: [512m, 1g]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: scripts/codec-source.sh && docker build -t netsor:bench .
+      - shell: bash
+        run: |
+          echo '### Codec profiles · ${{ matrix.memory }}' >> "$GITHUB_STEP_SUMMARY"
+          for workers in 1 2; do
+            for profile in 00 10 11; do
+              NETSOR_WORKERS=$workers NETSOR_COMPRESS=${profile:0:1} NETSOR_ECC=${profile:1:1} \
+                scripts/bench-container.sh netsor:bench ${{ matrix.memory }} codec | tee -a report.log
+            done
+          done
+      - if: always()
+        run: |
+          echo '~~~text' >> "$GITHUB_STEP_SUMMARY"
+          cat report.log >> "$GITHUB_STEP_SUMMARY"
+          echo '~~~' >> "$GITHUB_STEP_SUMMARY"

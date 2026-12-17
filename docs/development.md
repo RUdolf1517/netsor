@@ -110,3 +110,25 @@ across processes in KiB and can count shared pages more than once.
 
 Run the resources workflow on an isolated runner for the 100,000-event and
 45 MB workloads. These short runs do not establish sustained capacity.
+
+### Hosted resource measurements
+
+[GitHub run 49878403339](https://github.com/RUdolf1517/netsor/actions/runs/49878403339)
+used revision 5649f92. Each cell represents one run on a separate runner.
+RSS sums process samples every 100 ms. Cgroup peaks include page cache.
+
+| Limit | Workload | Seconds | RSS KiB | Cgroup peak bytes | Peak scratch bytes | Result |
+|---|---|---:|---:|---:|---:|---|
+| 512m | 100,000 updates | 64.76 | 53,212 | 47,927,296 | 13,827,776 | 1,544/s, p95 38 ms |
+| 1g | 100,000 updates | 89.63 | 54,004 | 48,513,024 | 13,827,776 | 1,116/s, p95 52 ms |
+| 512m | 45 MB media | 280.50 | 191,356 | 536,870,912 | 653,327,240 | SHA-256 matched |
+| 1g | 45 MB media | 391.29 | 201,960 | 826,363,904 | 656,212,131 | SHA-256 matched |
+
+Each media workload used a synthetic destination to bypass the per-chat
+quota. Its final SQLite file occupied 570–571 MB. Allow extra headroom for
+WAL, temporary files and backups. These runs exclude Telegram transport.
+The 512m job reached its full cgroup limit. Keep one worker on small hosts.
+
+Run **Codec comparison** manually in Actions to compare one and two workers
+on four fixed input records with a 256 MiB database budget. Each profile
+checks the recovered bytes and reports the PGN total separately from SQLite.
