@@ -132,8 +132,10 @@ Event IDs and outcomes are retained for 48 hours from receipt. Pending work
 survives a restart. Independent chats can progress during one media download.
 Connection changes and chat timers preserve ordering. Investigate stalled
 barriers promptly. Normal archive jobs stop after five processing errors.
-Permanent unavailable events are marked failed immediately. RetryAfter delays
-are respected separately. The owner can inspect counts with /inbox.
+Permanent unavailable events are marked failed immediately. Telegram network
+and server errors, connection resets, timeouts and disk pressure leave the
+archive event pending without consuming its failure budget. RetryAfter delays
+are respected separately. Claimed interactive controls are never replayed. The owner can inspect counts with /inbox.
 
 For a failed Business deletion notification, open **Server → Queue → Incoming events**
 or send `/inbox` in the private bot chat. The owner can select one of the five

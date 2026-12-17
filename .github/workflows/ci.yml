@@ -36,3 +36,12 @@ jobs:
             .venv/bin/python -P tests/legacy_snapshot.py produce "$fixture"
           NETSOR_ENGINE="$fixture/current" PYTHONPATH="$PWD" \
             .venv/bin/python -P tests/legacy_snapshot.py consume "$fixture"
+      - name: Compare the pinned SDK bridge and V2 PGN carrier
+        shell: bash
+        run: |
+          work=$(mktemp -d)
+          tar xf target/codec-src.tar -C "$work"
+          rev=f666d2b46e13423077bd0984588ebbc6ca177dff
+          tar xOf "target/shachofen-$rev.tar.gz" "shachofen-$rev/sdk/shachofen.py" > "$work/shachofen.py"
+          cargo build --locked --release --manifest-path "$work/Cargo.toml" --target-dir "$PWD/target/shachofen" -p shachofen-v2 --example shachofen-bridge
+          PYTHONPATH="$work" .venv/bin/python -P tests/compare_sdk.py

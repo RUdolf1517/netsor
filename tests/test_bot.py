@@ -170,6 +170,31 @@ class Telegram(unittest.IsolatedAsyncioTestCase):
             offsets = [c.kwargs["offset"] for c in bot.get_updates.await_args_list]
             self.assertEqual(offsets, [None, None, None, 21])
 
+    async def test_network_outage_does_not_consume_failure_budget(self):
+        from aiogram.exceptions import TelegramNetworkError, TelegramServerError
+        from aiogram.methods import GetFile
+
+        from bot.inbox import Work, dispatch_work
+
+        event = Update(update_id=22, business_message=message(text="test"))
+        work = Work(42, event.model_dump_json())
+        method = GetFile(file_id="synthetic")
+        handle = AsyncMock()
+        with patch("bot.inbox.rpc", new_callable=AsyncMock) as call:
+            for failure in (
+                TelegramNetworkError(method=method, message="offline"),
+                TelegramServerError(method=method, message="offline"),
+                TimeoutError(),
+                ConnectionResetError(),
+            ):
+                handle.side_effect = failure
+                with self.assertRaises(type(failure)):
+                    await dispatch_work(None, 1, handle, work)
+            call.assert_not_awaited()
+            handle.side_effect = None
+            await dispatch_work(None, 1, handle, work)
+            call.assert_awaited_once_with(1, "inbox_done", seq=42)
+
     async def test_skip_outgoing_before_inbox(self):
         import asyncio
 

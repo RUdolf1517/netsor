@@ -4,7 +4,11 @@ import asyncio
 import errno
 import logging
 
-from aiogram.exceptions import TelegramRetryAfter
+from aiogram.exceptions import (
+    TelegramNetworkError,
+    TelegramRetryAfter,
+    TelegramServerError,
+)
 from aiogram.types import Update
 
 from .ipc import StoragePressure, rpc, settings
@@ -65,6 +69,64 @@ async def receive_loop(bot, owner, allowed, wake, watchdog):
             await asyncio.sleep(5)
 
 
+async def dispatch_work(bot, owner, handle, work):
+    seq = work.update_id
+    update = work.original
+    msg = update.message or update.edited_message
+    control = update.callback_query or (
+        msg and (msg.chat.id > 0 or (msg.text or "").startswith("/"))
+    )
+    # Commit an idempotent withdrawal before claiming the one-shot UI action.
+    if (
+        update.message
+        and msg.from_user
+        and not msg.sender_chat
+        and (msg.text or "").partition(" ")[0].partition("@")[0] == "/stop"
+        and (msg.chat.id < 0 or msg.chat.id == msg.from_user.id)
+    ):
+        await rpc(msg.from_user.id, "consent", chat=msg.chat.id, on=False)
+    if control and not (await rpc(owner, "inbox_claim", seq=seq))["claimed"]:
+        return
+    try:
+        await handle(bot, owner, update)
+    except Exception as error:
+        if control:
+            logging.warning("Control outcome uncertain; inspect /inbox")
+            return
+        if isinstance(error, OSError) and error.errno in (
+            errno.ENOSPC,
+            errno.EDQUOT,
+        ):
+            raise
+        if isinstance(
+            error,
+            TelegramRetryAfter
+            | TelegramNetworkError
+            | TelegramServerError
+            | StoragePressure
+            | TimeoutError
+            | ConnectionError,
+        ):
+            raise
+        message = update.business_message or update.edited_business_message or msg
+        barrier = bool(
+            update.business_connection
+            or (message and message.message_auto_delete_timer_changed)
+        )
+        result = await rpc(
+            owner,
+            "inbox_error",
+            seq=seq,
+            barrier=barrier,
+            permanent=isinstance(error, PermissionError | ValueError),
+        )
+        if result.get("failed"):
+            logging.warning("Archive event failed; inspect /inbox")
+            return
+        raise
+    await rpc(owner, "inbox_done", seq=seq)
+
+
 async def run(bot, owner, allowed, handle, has_media):
     wake = asyncio.Event()
 
@@ -79,53 +141,7 @@ async def run(bot, owner, allowed, handle, has_media):
         return [Work(seq, payload) for seq, payload in rows]
 
     async def dispatch(work):
-        seq = work.update_id
-        update = work.original
-        msg = update.message or update.edited_message
-        control = update.callback_query or (
-            msg and (msg.chat.id > 0 or (msg.text or "").startswith("/"))
-        )
-        # Commit an idempotent withdrawal before claiming the one-shot UI action.
-        if (
-            update.message
-            and msg.from_user
-            and not msg.sender_chat
-            and (msg.text or "").partition(" ")[0].partition("@")[0] == "/stop"
-            and (msg.chat.id < 0 or msg.chat.id == msg.from_user.id)
-        ):
-            await rpc(msg.from_user.id, "consent", chat=msg.chat.id, on=False)
-        if control and not (await rpc(owner, "inbox_claim", seq=seq))["claimed"]:
-            return
-        try:
-            await handle(bot, owner, update)
-        except Exception as error:
-            if control:
-                logging.warning("Control outcome uncertain; inspect /inbox")
-                return
-            if isinstance(error, OSError) and error.errno in (
-                errno.ENOSPC,
-                errno.EDQUOT,
-            ):
-                raise
-            if isinstance(error, TelegramRetryAfter | StoragePressure):
-                raise
-            message = update.business_message or update.edited_business_message or msg
-            barrier = bool(
-                update.business_connection
-                or (message and message.message_auto_delete_timer_changed)
-            )
-            result = await rpc(
-                owner,
-                "inbox_error",
-                seq=seq,
-                barrier=barrier,
-                permanent=isinstance(error, PermissionError | ValueError),
-            )
-            if result.get("failed"):
-                logging.warning("Archive event failed; inspect /inbox")
-                return
-            raise
-        await rpc(owner, "inbox_done", seq=seq)
+        await dispatch_work(bot, owner, handle, work)
 
     async with asyncio.TaskGroup() as group:
         group.create_task(receive(bot, owner, allowed, wake))

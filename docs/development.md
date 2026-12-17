@@ -132,3 +132,37 @@ The 512m job reached its full cgroup limit. Keep one worker on small hosts.
 Run **Codec comparison** manually in Actions to compare one and two workers
 on four fixed input records with a 256 MiB database budget. Each profile
 checks the recovered bytes and reports the PGN total separately from SQLite.
+
+### V2 worker comparison
+
+[Hosted comparison 50121849001](https://github.com/RUdolf1517/netsor/actions/runs/50121849001)
+verified all 48 restorations. The batch mixes two 256 KiB pseudo-random
+records with two repetitive records of almost the same length. Speed includes
+queue pickup, encoding and the internal decode check. The independent final
+restore is outside the speed measurement. ECC 1 was measured with compression.
+
+| Limit | Workers | Profile | Records/s | PGN bytes | Sampled RSS KiB | Scratch bytes |
+|---|---:|---|---:|---:|---:|---:|
+| 512m | 1 | Default | 0.506 | 12226838 | 87300 | 20056578 |
+| 512m | 1 | Compress | 0.804 | 6125938 | 71292 | 16260006 |
+| 512m | 1 | Compress + ECC 1 | 0.626 | 9167218 | 82264 | 20057586 |
+| 512m | 2 | Default | 0.803 | 12204654 | 97696 | 25981444 |
+| 512m | 2 | Compress | 1.157 | 6117899 | 81140 | 14031186 |
+| 512m | 2 | Compress + ECC 1 | 0.934 | 9158983 | 94904 | 18754167 |
+| 1g | 1 | Default | 0.548 | 12231138 | 77568 | 19921580 |
+| 1g | 1 | Compress | 0.857 | 6106905 | 73412 | 16223444 |
+| 1g | 1 | Compress + ECC 1 | 0.668 | 9178341 | 85432 | 20075629 |
+| 1g | 2 | Default | 0.838 | 12217355 | 92220 | 25981297 |
+| 1g | 2 | Compress | 1.192 | 6113798 | 82356 | 14040943 |
+| 1g | 2 | Compress + ECC 1 | 0.983 | 9174670 | 96812 | 18785010 |
+
+Compression saved about half the PGN bytes on this particular mix. Already
+compressed video may see little benefit. The results are single samples.
+The compatibility job builds the previous engine at 548a3e6, creates a
+V2 archive, discards the original database and checks a byte-for-byte export
+using the current recovery command. Both releases use the same pinned CLI.
+
+The separate SDK job step uses the matching shachofen-bridge example and
+Python adapter extracted from the checksum-verified source. It round-trips
+identical bytes with the same random key via both interfaces and checks that
+SDK open rejects the PGN carrier. Keep the CLI for archive compatibility.
