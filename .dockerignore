@@ -6,3 +6,5 @@
 !migrations/*.sql
 !bot/*.py
 !target/codec-src.tar
+
+!codec/netsor-v2.rs

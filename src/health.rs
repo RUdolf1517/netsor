@@ -83,7 +83,8 @@ pub fn available(growth: u64, scratch: u64) -> Result<bool> {
 
 pub fn expansion(size: u64) -> u64 {
     // Budget for PGN, WAL and checkpoint overlap, then check each actual part.
-    size.saturating_mul(36).saturating_add(MIB)
+    size.saturating_mul(if crate::crypto::compact() { 7 } else { 36 })
+        .saturating_add(MIB)
 }
 
 pub async fn report(db: &SqlitePool) -> Result<Value> {

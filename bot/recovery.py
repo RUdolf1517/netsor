@@ -117,12 +117,14 @@ def backup(source, root, keep):
                 if not re.fullmatch("[0-9a-f]{24}", key):
                     raise ValueError("invalid entry ID")
                 hashes = []
+                compact = []
                 for n, pgn in db.execute(
                     "SELECT n,pgn FROM parts WHERE entry=? ORDER BY n", (key,)
                 ):
                     if n != len(hashes):
                         raise ValueError(f"{key} missing part {len(hashes) + 1}")
                     hashes.append(hashlib.sha256(pgn).hexdigest())
+                    compact.append(pgn.startswith(b"NSV2\x00"))
                 if not hashes:
                     raise ValueError(f"{key} has no parts")
                 records[key] = dict(
@@ -130,6 +132,7 @@ def backup(source, root, keep):
                     wrapped=wrapped.hex(),
                     count=len(hashes),
                     hashes=hashes,
+                    compact=compact,
                     codec=codec or CODEC,
                     format=version,
                     ecc=ecc,
@@ -193,8 +196,17 @@ def restore(folder, key, output, parts=None):
             path = directory / f"{key}-{n}.pgn"
             if not path.is_file():
                 raise ValueError(f"missing part {n}")
+            if path.stat().st_size >= 49_000_000:
+                raise ValueError(f"oversized part {n}")
             if digest(path) != expected:
-                raise ValueError(f"corrupt or reordered part {n}")
+                if not parts or not record.get("compact") or not record["compact"][n - 1]:
+                    raise ValueError(f"corrupt or reordered part {n}")
+                try:
+                    packed = engine("pack", path.read_bytes())
+                except subprocess.CalledProcessError:
+                    raise ValueError(f"corrupt or reordered part {n}") from None
+                if hashlib.sha256(packed).hexdigest() != expected:
+                    raise ValueError(f"corrupt or reordered part {n}")
         with tempfile.NamedTemporaryFile(dir=output.parent) as f:
             engine("decode", json.dumps(record).encode(), directory, output=f)
             os.fsync(f.fileno())

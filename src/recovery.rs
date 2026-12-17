@@ -30,6 +30,10 @@ pub fn run(owner: u64) -> Result<()> {
             let data = open(&key, &domain, &input)?;
             io::stdout().write_all(&data)?;
         }
+        Some("pack") => {
+            ensure!(input.len() < 49_000_000);
+            io::stdout().write_all(&crate::crypto::pack(&input)?)?;
+        }
         Some("decode") => {
             let record: Record = serde_json::from_slice(&input)?;
             let id = record.id;

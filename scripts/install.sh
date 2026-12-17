@@ -28,7 +28,7 @@ fi
 mkdir -m755 "$dir"
 if [[ $mode == native ]]; then
     install -d -m755 "$dir"/{bin,bot}
-    install -m755 target/release/netsor-engine target/shachofen/release/shachofen "$dir/bin/"
+    install -m755 target/release/netsor-engine target/shachofen/release/shachofen target/shachofen/release/netsor-v2 "$dir/bin/"
     install -m644 bot/*.py "$dir/bot/"
     python3.12 -m venv "$dir/.venv"
     "$dir/.venv/bin/pip" install -r requirements.txt
@@ -58,7 +58,7 @@ if [[ $mode == docker ]]; then
     chmod 440 "$key"
 fi
 grep -E '^NETSOR_(OWNER_ID|BOT_TOKEN|BOT_API_URL)=' .env > /etc/netsor/bot.env
-grep -E '^NETSOR_(OWNER_ID|RETENTION_DAYS|MARKDOWN_THRESHOLD|COMPRESS|ECC|WORKERS|DEDUP|QUOTA_MIB|MIN_FREE_MIB|SCRATCH_FREE_MIB|BACKUP_QUOTA_MIB)=' .env > /etc/netsor/engine.env
+grep -E '^NETSOR_(OWNER_ID|RETENTION_DAYS|MARKDOWN_THRESHOLD|COMPACT|COMPRESS|ECC|WORKERS|DEDUP|QUOTA_MIB|MIN_FREE_MIB|SCRATCH_FREE_MIB|BACKUP_QUOTA_MIB)=' .env > /etc/netsor/engine.env
 cat >> /etc/netsor/engine.env <<'ENV'
 NETSOR_DATABASE_PATH=/var/lib/netsor/archive.db
 NETSOR_BACKUP_MARKER=/var/lib/netsor/backup-state/netsor-verified.timestamp

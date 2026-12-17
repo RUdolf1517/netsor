@@ -115,7 +115,9 @@ cp in out
 
     async def test_deleted_business_attachments(self):
         from unittest.mock import AsyncMock
+
         from aiogram.types import Update
+
         from bot.main import process
         from bot.records import restore
 

@@ -29,7 +29,7 @@ async def request(*, upload=None, download=None, **fields) -> dict:
     socket = Path(os.environ["NETSOR_RUNTIME_DIR"]) / "engine.sock"
     request = json.dumps(fields).encode()
     async with asyncio.timeout(
-        10810 if fields.get("op") in ("dialog", "restore") else 60
+        10810 if fields.get("op") in ("dialog", "restore", "next") else 60
     ):
         reader, writer = await asyncio.open_unix_connection(socket, limit=66000000)
         try:

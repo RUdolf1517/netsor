@@ -123,7 +123,42 @@ pub fn init_scratch(runtime: &std::path::Path) -> Result<()> {
         .map_err(|_| anyhow!("duplicate scratch initialization"))
 }
 
+fn helper() -> Result<std::path::PathBuf> {
+    Ok(std::path::PathBuf::from(env::var("NETSOR_SHACHOFEN_BIN")?).with_file_name("netsor-v2"))
+}
+
+pub fn compact() -> bool {
+    helper().is_ok_and(|path| path.is_file()) && env::var("NETSOR_COMPACT").as_deref() != Ok("0")
+}
+
+pub fn render(data: Vec<u8>) -> Result<Vec<u8>> {
+    if !data.starts_with(b"NSV2\0") {
+        return Ok(data);
+    }
+    let pgn = invoke(&[], &data, None, Some("render"))?;
+    ensure!(pgn.starts_with(b"[Shachofen ") && pack(&pgn)? == data);
+    Ok(pgn)
+}
+
+pub fn pack(pgn: &[u8]) -> Result<Vec<u8>> {
+    invoke(&[], pgn, None, Some("pack"))
+}
+
 fn convert(key: &[u8], data: &[u8], profile: Option<Profile>) -> Result<Vec<u8>> {
+    let action = match profile {
+        Some(_) if compact() => Some("seal"),
+        None if data.starts_with(b"NSV2\0") => Some("open"),
+        _ => None,
+    };
+    invoke(key, data, profile, action)
+}
+
+fn invoke(
+    key: &[u8],
+    data: &[u8],
+    profile: Option<Profile>,
+    action: Option<&str>,
+) -> Result<Vec<u8>> {
     let runtime = std::path::PathBuf::from(env::var("NETSOR_RUNTIME_DIR")?);
     let dir = tempfile::Builder::new()
         .prefix("codec-")
@@ -136,23 +171,31 @@ fn convert(key: &[u8], data: &[u8], profile: Option<Profile>) -> Result<Vec<u8>>
         .env_clear()
         .env("TMPDIR", &root)
         .env("PATH", "/usr/bin:/bin")
-        .args(["-k", "5", "600"])
-        .arg(env::var("NETSOR_SHACHOFEN_BIN")?)
-        .arg(if profile.is_some() {
-            "encode"
-        } else {
-            "decode"
-        })
-        .args(["--format", "v2", "--key-file", "key"]);
-    if let Some(profile) = profile {
-        cmd.arg("--ecc").arg(profile.ecc.to_string());
-        if profile.compressed {
-            cmd.arg("--compress");
+        .args(["-k", "5", "600"]);
+    if let Some(action) = action {
+        cmd.arg(helper()?).arg(action);
+        if let Some(profile) = profile {
+            cmd.arg(profile.ecc.to_string())
+                .arg(if profile.compressed { "1" } else { "0" });
         }
+    } else {
+        cmd.arg(env::var("NETSOR_SHACHOFEN_BIN")?)
+            .arg(if profile.is_some() {
+                "encode"
+            } else {
+                "decode"
+            })
+            .args(["--format", "v2", "--key-file", "key"]);
+        if let Some(profile) = profile {
+            cmd.arg("--ecc").arg(profile.ecc.to_string());
+            if profile.compressed {
+                cmd.arg("--compress");
+            }
+        }
+        cmd.args(["in", "out"]);
     }
     ensure!(
-        cmd.args(["in", "out"])
-            .stdin(Stdio::null())
+        cmd.stdin(Stdio::null())
             .stderr(Stdio::null())
             .stdout(Stdio::null())
             .status()?
@@ -413,6 +456,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(convert(&key, &pgn, None).unwrap(), body);
+        if compact() {
+            assert!(pgn.starts_with(b"NSV2\0"));
+            let carrier = render(pgn).unwrap();
+            assert_eq!(convert(&key, &carrier, None).unwrap(), body);
+        }
     }
 
     #[test]

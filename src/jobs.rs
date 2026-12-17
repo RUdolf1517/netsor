@@ -22,11 +22,16 @@ pub async fn handle(db: &SqlitePool, command: Command<'_>) -> Result<Value> {
         Next => {
             let row:Option<(String,i64,i64,Vec<u8>,i64,bool)>=query_as("SELECT entry,n,destination,pgn,created,graphics FROM parts p JOIN live_entries e ON p.entry=e.id CROSS JOIN config CROSS JOIN settings WHERE state=0 AND e.pending IS NULL  AND event IS NOT NULL AND destination IS NOT NULL ORDER BY p.rowid LIMIT 1").fetch_optional(db).await?;
             if let Some((id, n, dest, bytes, created, graphics)) = row {
+                // Rendering is isolated and may take seconds. Recheck the
+                // destination and expiry atomically before claiming delivery.
+                let bytes =
+                    tokio::task::spawn_blocking(move || crate::crypto::render(bytes)).await??;
                 let res =
-                    query("UPDATE parts SET state=1,dest=? WHERE entry=? AND n=? AND state=0")
+                    query("UPDATE parts SET state=1,dest=? WHERE entry=? AND n=? AND state=0 AND (SELECT destination FROM config)=? AND EXISTS(SELECT 1 FROM live_entries WHERE id=entry AND event IS NOT NULL)")
                         .bind(dest)
                         .bind(&id)
                         .bind(n)
+                        .bind(dest)
                         .execute(db)
                         .await?;
                 if res.rows_affected() == 1 {
