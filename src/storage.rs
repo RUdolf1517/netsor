@@ -27,6 +27,8 @@ pub enum Command<'a> {
         #[serde(default)]
         media: bool,
         #[serde(default)]
+        edited: bool,
+        #[serde(default)]
         size: usize,
         #[serde(borrow)]
         data: Option<&'a str>,
@@ -65,7 +67,7 @@ pub async fn handle(
                 SELECT 1 FROM sources s,config c,settings t WHERE s.chat=?1 AND active AND timed=0
                 AND s.chat>0 AND s.chat<>c.owner AND NOT EXISTS(SELECT 1 FROM withdrawals WHERE chat=s.chat)
                 AND c.attested_at IS NOT NULL AND c.connection=?2
-                AND ((?3=s.chat AND (t.deletions OR t.dialog)) OR (?3=c.owner AND t.dialog)))")
+                AND ((?3=s.chat AND (t.deletions OR t.edits OR t.dialog)) OR (?3=c.owner AND t.dialog)))")
                 .bind(chat).bind(origin).bind(author).fetch_one(&mut *tx).await?;
     if !allowed {
         return Ok(json!({"allowed":false}));
@@ -76,7 +78,7 @@ pub async fn handle(
             query(
                     "UPDATE entries SET deleted_at=unixepoch(),created=unixepoch(),event='deleted'
                     WHERE rowid=(SELECT max(rowid) FROM live_entries WHERE chat=? AND mid=? AND origin=?)
-                    AND author=chat AND deleted_at IS NULL AND (dialog OR created>unixepoch()-86400) AND (SELECT deletions FROM settings)",
+                    AND author=chat AND deleted_at IS NULL AND (dialog OR event IS NOT NULL OR created>unixepoch()-86400) AND (SELECT deletions FROM settings)",
                 )
                 .bind(chat)
                 .bind(mid)
@@ -92,6 +94,7 @@ pub async fn handle(
             size,
             data,
             media,
+            edited,
             album,
             index,
             ..
@@ -158,7 +161,18 @@ pub async fn handle(
                     .await?;
             }
             if added > 0 {
-                query("DELETE FROM entries WHERE chat=? AND mid=? AND origin=? AND id<>? AND deleted_at IS NULL AND dialog=0")
+                if edited && author == chat {
+                    // Publish only the immediate predecessor and this revision.
+                    // Exclude outgoing dialog records and expired capture buffers.
+                    query("UPDATE entries SET event='edited',created=unixepoch()
+                        WHERE event IS NULL AND author=chat AND (dialog OR created>unixepoch()-86400)
+                        AND (id=?1 OR rowid=(SELECT max(rowid) FROM live_entries
+                          WHERE chat=?2 AND mid=?3 AND origin=?4 AND id<>?1))
+                        AND (SELECT edits FROM settings)")
+                        .bind(&id).bind(chat).bind(mid).bind(origin)
+                        .execute(&mut *tx).await?;
+                }
+                query("DELETE FROM entries WHERE chat=? AND mid=? AND origin=? AND id<>? AND event IS NULL AND dialog=0")
                         .bind(chat).bind(mid).bind(origin).bind(&id).execute(&mut *tx).await?;
                 if query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM over_quota WHERE chat=?)")
                     .bind(chat)

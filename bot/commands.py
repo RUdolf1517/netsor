@@ -16,6 +16,7 @@ CATALOG = (
     ("search", None, " TEXT", "Поиск по тексту и меткам", "Search text and tags"),
     ("tag", None, " ID LABEL", "Личная метка записи", "Tag a record"),
     ("erase_mine", None, "", "Удалить мои сообщения", "Erase my messages"),
+    ("edited", "list:0:edited", "", "Изменённые сообщения", "Edited messages"),
     ("deleted", "list:0:deleted", "", "Удалённые сообщения", "Deleted messages"),
     ("media", "list:0:media", "", "Записи с вложениями", "Records with attachments"),
     ("calendar", "calendar:today", "", "Выбрать дату в UTC", "Choose a date in UTC"),

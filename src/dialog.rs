@@ -70,7 +70,7 @@ pub async fn handle(
         Scope::Album => "album",
     };
     if let Some(ids) = verify {
-        let found:i64=query_scalar("SELECT count(*) FROM live_entries WHERE chat=? AND (dialog OR deleted_at IS NOT NULL) AND id IN(SELECT value FROM json_each(?))")
+        let found:i64=query_scalar("SELECT count(*) FROM live_entries WHERE chat=? AND (dialog OR event IS NOT NULL) AND id IN(SELECT value FROM json_each(?))")
                     .bind(chat).bind(serde_json::to_string(&ids)?).fetch_one(db).await?;
         if found != ids.len() as i64 {
             return Ok(denied);
@@ -104,9 +104,9 @@ pub async fn handle(
             "SELECT e.rowid,e.id,e.wrapped,e.pending FROM live_entries e
                 WHERE e.chat=?1 AND e.rowid>?2 AND e.created>=?3 AND e.created<?4
                 AND ((?5='dialog' AND e.dialog) OR EXISTS(
-                    SELECT 1 FROM live_entries a WHERE a.id=?6 AND a.deleted_at IS NOT NULL
+                    SELECT 1 FROM live_entries a WHERE a.id=?6 AND a.event IS NOT NULL
                     AND a.chat=e.chat AND a.origin=e.origin AND ?5='timeline'
-                    AND a.mid=e.mid AND (e.dialog OR e.deleted_at IS NOT NULL)))
+                    AND a.mid=e.mid AND (e.dialog OR e.event IS NOT NULL)))
                 ORDER BY e.rowid LIMIT 1",
         )
         .bind(chat)
@@ -164,7 +164,7 @@ pub async fn handle(
     }
     if !security::unlocked(db, uid).await?
                 || !query_scalar::<_, bool>(
-                    "SELECT EXISTS(SELECT 1 FROM live_entries WHERE id=? AND (dialog OR deleted_at IS NOT NULL))",
+                    "SELECT EXISTS(SELECT 1 FROM live_entries WHERE id=? AND (dialog OR event IS NOT NULL))",
                 )
                 .bind(&id)
                 .fetch_one(db)

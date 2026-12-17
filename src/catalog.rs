@@ -23,7 +23,7 @@ pub enum Command<'a> {
 
 pub async fn handle(db: &SqlitePool, uid: i64, root: bool, command: Command<'_>) -> Result<Value> {
     let denied = json!({"error":"denied"});
-    let allowed = "SELECT wrapped FROM live_entries e WHERE id=?1 AND deleted_at IS NOT NULL AND
+    let allowed = "SELECT wrapped FROM live_entries e WHERE id=?1 AND event IS NOT NULL AND
         (?2 OR EXISTS(SELECT 1 FROM readers WHERE uid=?3 AND chat=e.chat))";
     if let Command::Mark { id, tag, favorite } = command {
         let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
@@ -91,7 +91,7 @@ pub async fn handle(db: &SqlitePool, uid: i64, root: bool, command: Command<'_>)
         let rows: Vec<Row> = query_as(
             "SELECT e.rowid,e.id,e.wrapped,s.data,m.tag FROM live_entries e
            LEFT JOIN searchable s ON s.entry=e.id LEFT JOIN marks m ON m.entry=e.id AND m.uid=?1
-           WHERE e.rowid<?2 AND deleted_at IS NOT NULL AND (s.data IS NOT NULL OR m.tag IS NOT NULL)
+           WHERE e.rowid<?2 AND event IS NOT NULL AND (s.data IS NOT NULL OR m.tag IS NOT NULL)
            AND (?3 OR EXISTS(SELECT 1 FROM readers WHERE uid=?1 AND chat=e.chat))
            ORDER BY e.rowid DESC LIMIT 50",
         )

@@ -130,6 +130,10 @@ async def archive(uid, root, op, args, show):
     else:
         rows = [
             [
+                (tr("🗑 Удалённые", "🗑 Deleted"), "list:0:deleted"),
+                (tr("✏️ Изменённые", "✏️ Edited"), "list:0:edited"),
+            ],
+            [
                 (tr("📎 Медиа", "📎 Media"), "list:0:media"),
                 (tr("📅 Дата", "📅 Date"), "calendar:today"),
             ],
@@ -152,7 +156,7 @@ async def archive(uid, root, op, args, show):
             query["media"] = True
         else:
             query["event"] = event
-        title = tr("🗑 Удалённые сообщения", "🗑 Deleted messages")
+        title = tr("📦 Архив", "📦 Archive")
         if event:
             title += " · " + {
                 "deleted": tr("удалённые", "deleted"),

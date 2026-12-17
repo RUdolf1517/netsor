@@ -10,7 +10,7 @@ pub async fn expire(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         .execute(pool)
         .await?;
     sqlx::query("DELETE FROM audit_events WHERE created<=unixepoch()-86400*(SELECT retention_days FROM settings)").execute(pool).await?;
-    sqlx::query("DELETE FROM entries WHERE (dialog=0 AND deleted_at IS NULL AND created<=unixepoch()-86400) OR created<=unixepoch()-86400*coalesce((SELECT days FROM sources WHERE chat=entries.chat),(SELECT retention_days FROM settings))").execute(pool).await?;
+    sqlx::query("DELETE FROM entries WHERE (dialog=0 AND event IS NULL AND created<=unixepoch()-86400) OR created<=unixepoch()-86400*coalesce((SELECT days FROM sources WHERE chat=entries.chat),(SELECT retention_days FROM settings))").execute(pool).await?;
     Ok(())
 }
 

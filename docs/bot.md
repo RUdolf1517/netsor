@@ -9,6 +9,7 @@ Use the private chat with the bot for controls. NETSOR follows your Telegram lan
 | `/help` | Private | Show user commands with argument hints |
 | `/archive` | Private | Browse records visible to you |
 | `/deleted` | Private | Filter by deleted messages |
+| `/edited` | Private | Review received versions of edited incoming messages |
 | `/media` | Private | Show records with attachments |
 | `/calendar` | Private | Pick a UTC date |
 | `/history ID` | Private | Show versions using the 24-character record ID from /archive |
@@ -78,3 +79,12 @@ Open `/dialogs` and select a chat. **Format and dates** shows a command for that
 Use `/grant USER CHAT 24` to authorize reading for 24 hours (1–8760 hours). Omitting the duration gives ongoing access. Only the owner can issue grants. Chat 0 is for administration and does not accept a duration. Access is checked again after decoding.
 
 Use `/erase_mine` and confirm to remove your own messages across active records, dialogs, buffers and associated search data. It also removes your stars and tags. Use `/stop` first to stop future capture. A group post may remain until Telegram permits cleanup. Backups have independent lifetimes.
+
+**Edits** and **Deletions** are independent settings. Edits are enabled by
+default. The first received edit archives the preceding version if still
+buffered and the incoming revision. Further edits add revisions. A deletion
+moves the latest revision to Deleted. Each version is delivered once.
+Outgoing edits are only retained in full dialogs. Telegram cannot supply
+a missed original. Photos, voice notes, video notes and documents must
+finish downloading before they disappear. Native previews may be re-encoded
+by Telegram. NETSOR retains the original downloaded bytes in the archive.

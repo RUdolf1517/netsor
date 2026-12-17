@@ -79,6 +79,100 @@ cp in out
             while (await rpc(1, "status"))["pending"]:
                 await asyncio.sleep(0.05)
 
+    async def test_edited_incoming_versions_and_deletion(self):
+        from bot.ipc import settings
+
+        await settings(1, ("deletions", 0))
+        for rev in (10, 11, 12, 12):
+            await rpc(
+                1,
+                "save",
+                **dict(self.src, revision=rev),
+                edited=rev > 10,
+                data=base64.b64encode(str(rev).encode()).decode(),
+            )
+        await self.ready()
+        versions = (await rpc(1, "list", event="edited"))["rows"]
+        self.assertEqual(len(versions), 3)
+        for row, rev in zip(versions, (12, 11, 10), strict=True):
+            result = await rpc(1, "restore", id=row[0])
+            self.assertEqual(base64.b64decode(result["data"]), str(rev).encode())
+        await rpc(1, "deleted", origin="fake", chat=2, mid=1)
+        self.assertFalse((await rpc(1, "list", event="deleted"))["rows"])
+        await settings(1, ("edits", 0))
+        await settings(1, ("deletions", 1))
+        for rev in (13, 14):
+            await rpc(
+                1,
+                "save",
+                **dict(self.src, revision=rev, mid=2),
+                edited=rev == 14,
+                data=self.data,
+            )
+        self.assertEqual(len((await rpc(1, "list"))["rows"]), 3)
+        await rpc(1, "deleted", origin="fake", chat=2, mid=2)
+        self.assertEqual(len((await rpc(1, "list", event="deleted"))["rows"]), 1)
+
+    async def test_deleted_business_attachments(self):
+        from unittest.mock import AsyncMock
+        from aiogram.types import Update
+        from bot.main import process
+        from bot.records import restore
+
+        bot = AsyncMock()
+        content = b"exact fixture bytes"
+
+        async def download(file, destination, **kwargs):
+            destination.write(content)
+
+        bot.download.side_effect = download
+        for mid, (kind, attrs) in enumerate(
+            (
+                ("photo", {"width": 64, "height": 64}),
+                ("voice", {"duration": 3}),
+                ("video_note", {"duration": 3, "length": 64}),
+                ("document", {"file_name": "report.pdf"}),
+            ),
+            1,
+        ):
+            item = dict(
+                file_id="file", file_unique_id="unique", file_size=len(content), **attrs
+            )
+            chat = dict(id=2, type="private", first_name="Synthetic")
+            msg = dict(
+                business_connection_id="fake",
+                chat=chat,
+                message_id=mid,
+                date=1740000000,
+            )
+            msg["from"] = dict(id=2, is_bot=False, first_name="Synthetic")
+            msg[kind] = [item] if kind == "photo" else item
+            await process(
+                bot, 1, Update.model_validate(dict(update_id=mid, business_message=msg))
+            )
+            deleted = dict(business_connection_id="fake", chat=chat, message_ids=[mid])
+            await process(
+                bot,
+                1,
+                Update.model_validate(
+                    dict(update_id=mid + 10, deleted_business_messages=deleted)
+                ),
+            )
+            await self.ready()
+            entry = (await rpc(1, "list", media=True))["rows"][0][0]
+
+            async def deliver(uid, attachment, protect_content):
+                self.assertEqual(uid, 1)
+                self.assertTrue(protect_content)
+                self.assertEqual(
+                    b"".join([part async for part in attachment.read(bot)]), content
+                )
+
+            sender = getattr(bot, "send_" + kind)
+            sender.side_effect = deliver
+            await restore(bot, 1, entry)
+            sender.assert_awaited_once()
+
     async def test_crash_and_ambiguous_delivery(self):
         gate = self.root / "encode.wait"
         gate.touch()
@@ -149,7 +243,9 @@ cp in out
         await rpc(1, "deleted", origin="fake", chat=2, mid=1)
         await self.ready()
         with sqlite3.connect(self.db) as db:
-            self.assertEqual(db.execute("SELECT encoding FROM entries").fetchone(), (1,))
+            self.assertEqual(
+                db.execute("SELECT encoding FROM entries").fetchone(), (1,)
+            )
             db.execute("DROP TRIGGER block_release")
         async with asyncio.timeout(10):
             while True:
@@ -201,7 +297,9 @@ cp in out
         await rpc(1, "inbox_put", update_id=999, payload="fence")
         with sqlite3.connect(self.db) as db:
             for table in ("entries", "chunks", "parts"):
-                self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
+                self.assertEqual(
+                    db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0
+                )
         self.assertEqual((await rpc(1, "save", **self.src, data=self.data))["added"], 1)
 
     async def test_delete_while_upload_is_open(self):
@@ -368,7 +466,9 @@ cp in out
     async def test_erasure_and_snapshot_lifetime(self):
         from bot import recovery
 
-        self.enterContext(patch.dict(os.environ, NETSOR_ENGINE="target/debug/netsor-engine"))
+        self.enterContext(
+            patch.dict(os.environ, NETSOR_ENGINE="target/debug/netsor-engine")
+        )
         entry = (await rpc(1, "save", **self.src, data=self.data))["id"]
         await rpc(1, "deleted", origin="fake", chat=2, mid=1)
         await self.ready()
@@ -376,7 +476,9 @@ cp in out
         previous = recovery.backup(self.db, root, 1)
         await rpc(2, "consent", chat=2, on=False)
         await rpc(2, "erase_mine")
-        self.assertFalse((await rpc(1, "check", chat=2, author=2, origin="fake"))["allowed"])
+        self.assertFalse(
+            (await rpc(1, "check", chat=2, author=2, origin="fake"))["allowed"]
+        )
         self.assertIn(entry, recovery.verify(previous)["records"])
         current = recovery.backup(self.db, root, 1)
         self.assertFalse(previous.exists())

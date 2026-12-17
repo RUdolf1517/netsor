@@ -77,7 +77,7 @@ def date(ts):
 def home():
     return [
         [(tr("💬 Полные диалоги", "💬 Full dialogs"), "dialogs:0")],
-        [(tr("🗑 Удалённые сообщения", "🗑 Deleted messages"), "list:0:")],
+        [(tr("📦 Архив сообщений", "📦 Message archive"), "list:0:")],
         [
             (tr("⚙️ Настройки", "⚙️ Settings"), "cfg"),
             (tr("🔐 Безопасность", "🔐 Security"), "security"),
@@ -90,6 +90,7 @@ def flags():
         "search": tr("🔎 Поиск по тексту", "🔎 Text search"),
         "opt_in": tr("Новые чаты вручную", "Approve new chats"),
         "graphics": tr("♟ Шахматная графика", "♟ Chess diagrams"),
+        "edits": tr("✏️ Изменения", "✏️ Edits"),
         "deletions": tr("🗑 Удаления", "🗑 Deletions"),
         "dialog": tr("📚 Полные диалоги", "📚 Full dialogs"),
         "media": tr("📎 Медиа", "📎 Media"),
@@ -235,14 +236,14 @@ async def menu(bot, owner, uid, action="home", message_id=None):
     if op == "privacy":
         return await show(
             tr(
-                "По умолчанию входящие хранятся в зашифрованном буфере до 24 часов. В архив попадают удалённые входящие. Режим полных диалогов сохраняет обе стороны и правки для выгрузки владельцем. "
+                "По умолчанию входящие хранятся в зашифрованном буфере до 24 часов. В архив попадают удалённые и изменённые входящие по настройкам. Режим полных диалогов сохраняет обе стороны и правки для выгрузки владельцем. "
                 "Расшифровка доступна владельцу и тем, кому он выдал доступ к чату. "
                 "Восстановленные файлы передаются через Telegram.\n\n"
                 "Чтобы удалить свою запись, откройте /archive и выберите её. "
                 "Команда /stop останавливает сбор в этом чате. Ранее сохранённые "
                 "записи остаются до удаления или истечения срока хранения. "
                 "В резервных копиях они могут храниться дольше.",
-                "Incoming messages are buffered encrypted for up to 24 hours by default. Deleted incoming messages enter the archive. Full dialogs retain both sides and edits for owner export. "
+                "Incoming messages are buffered encrypted for up to 24 hours by default. Edits and deletions are archived according to your settings. Full dialogs retain both sides and edits for owner export. "
                 "The owner and readers they authorize for the chat can decrypt them. "
                 "Restored files pass through Telegram.\n\n"
                 "To erase your own record, select it in /archive. "
@@ -388,7 +389,7 @@ async def menu(bot, owner, uid, action="home", message_id=None):
                 )
             lines += [
                 "",
-                tr("🗑 Удалённые входящие", "🗑 Deleted incoming messages")
+                tr("📦 Записей в архиве", "📦 Archive records")
                 + " · "
                 + str(info["count"]),
             ]
@@ -399,11 +400,11 @@ async def menu(bot, owner, uid, action="home", message_id=None):
                         "Saving deleted messages is off.",
                     )
                 )
-            elif info["destination"]:
+            if info["destination"]:
                 lines.append(
                     tr(
-                        "В группу отправляю только зашифрованные записи об удалениях.",
-                        "Only encrypted deletion records go to the group.",
+                        "В группу отправляю только зашифрованные записи.",
+                        "Only encrypted records go to the group.",
                     )
                 )
             else:
@@ -491,8 +492,8 @@ async def menu(bot, owner, uid, action="home", message_id=None):
     if op == "searchhelp":
         return await show(
             tr(
-                "Поиск по удалённым сообщениям и личным меткам\n\n/search слово\n/tag ID метка\n/tag ID — убрать метку\n\nПоиск по тексту и именам файлов включается в настройках для новых записей.",
-                "Search deleted messages and your tags\n\n/search word\n/tag ID label\n/tag ID removes the tag\n\nEnable text and filename indexing in Settings for new records.",
+                "Поиск по архиву и личным меткам\n\n/search слово\n/tag ID метка\n/tag ID — убрать метку\n\nПоиск по тексту и именам файлов включается в настройках для новых записей.",
+                "Search archived messages and your tags\n\n/search word\n/tag ID label\n/tag ID removes the tag\n\nEnable text and filename indexing in Settings for new records.",
             ),
             back="list:0:",
         )
@@ -836,8 +837,8 @@ async def menu(bot, owner, uid, action="home", message_id=None):
             title
             + "\n\n"
             + tr(
-                "В группу поступают зашифрованные файлы удалённых входящих. Полные диалоги остаются на сервере.\n\nЧтобы назначить группу, добавьте туда бота и отправьте /destination.",
-                "The group receives encrypted files for deleted incoming messages. Full dialogs stay on the server.\n\nTo choose a group, add the bot there and send /destination.",
+                "В группу поступают зашифрованные файлы удалённых и изменённых входящих. Полные диалоги остаются на сервере.\n\nЧтобы назначить группу, добавьте туда бота и отправьте /destination.",
+                "The group receives encrypted files for deleted and edited incoming messages. Full dialogs stay on the server.\n\nTo choose a group, add the bot there and send /destination.",
             ),
             [
                 [(tr("Проверить отправки", "Check deliveries"), "jobs")],

@@ -137,7 +137,7 @@ pub async fn handle(
             )
             .fetch_one(db)
             .await?;
-            let (count,pending,failed,uncertain):(i64,i64,i64,i64)=query_as("SELECT count(*),count(pending),count(CASE WHEN failures>1 THEN 1 END),(SELECT count(*) FROM parts WHERE state=1) FROM live_entries WHERE deleted_at IS NOT NULL").fetch_one(db).await?;
+            let (count,pending,failed,uncertain):(i64,i64,i64,i64)=query_as("SELECT count(*),count(pending),count(CASE WHEN failures>1 THEN 1 END),(SELECT count(*) FROM parts WHERE state=1) FROM live_entries WHERE event IS NOT NULL").fetch_one(db).await?;
             return Ok(if root {
                 json!({"root":true,"enabled":enabled,"admin":true,"connected":connected,"destination":destination,"count":count,"pending":pending,"failed":failed,"uncertain":uncertain,"crypto":master().is_ok()})
             } else {
@@ -196,7 +196,7 @@ pub async fn handle(
                         pending IS NULL,author=?1,media,
                         (?2 OR EXISTS(SELECT 1 FROM readers WHERE uid=?1 AND chat=e.chat)),
                         mid, (SELECT count(*) FROM live_entries v WHERE v.origin=e.origin AND v.chat=e.chat AND v.mid=e.mid AND v.rowid<=e.rowid)
-                 FROM live_entries e WHERE deleted_at IS NOT NULL AND (?2 OR author=?1 OR EXISTS(SELECT 1 FROM readers WHERE uid=?1 AND chat=e.chat))
+                 FROM live_entries e WHERE event IS NOT NULL AND (?2 OR author=?1 OR EXISTS(SELECT 1 FROM readers WHERE uid=?1 AND chat=e.chat))
 
                  AND (NOT ?10 OR EXISTS(SELECT 1 FROM marks m WHERE m.entry=e.id AND m.uid=?1 AND m.favorite))
                  AND (?3=0 OR chat=?3)
@@ -246,7 +246,7 @@ pub async fn handle(
         }
         "restore" => {
             let id = fields.id.to_owned();
-            let Some(wrapped)=query_scalar::<_,Vec<u8>>("SELECT wrapped FROM live_entries WHERE id=? AND deleted_at IS NOT NULL AND pending IS NULL AND (? OR EXISTS(SELECT 1 FROM readers g WHERE g.uid=? AND g.chat=live_entries.chat))").bind(&id).bind(root).bind(uid).fetch_optional(db).await? else{return Ok(denied)};
+            let Some(wrapped)=query_scalar::<_,Vec<u8>>("SELECT wrapped FROM live_entries WHERE id=? AND event IS NOT NULL AND pending IS NULL AND (? OR EXISTS(SELECT 1 FROM readers g WHERE g.uid=? AND g.chat=live_entries.chat))").bind(&id).bind(root).bind(uid).fetch_optional(db).await? else{return Ok(denied)};
             if !security::reserve_restore(db, uid).await? {
                 return Ok(json!({"error":"limited"}));
             }
@@ -331,7 +331,7 @@ pub async fn handle(
                     AND chat IS NOT (SELECT destination FROM config)),
                     (SELECT count(*) FROM pins),
                     (SELECT page_count FROM pragma_page_count)*(SELECT page_size FROM pragma_page_size),
-                    (SELECT count(*) FROM live_entries WHERE deleted_at IS NOT NULL AND media)").fetch_one(db).await?;
+                    (SELECT count(*) FROM live_entries WHERE event IS NOT NULL AND media)").fetch_one(db).await?;
             return Ok(json!({"sources":total,"pins":active,"bytes":size,"media":media}));
         }
         "audit" => {

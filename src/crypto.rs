@@ -272,7 +272,7 @@ async fn step(pool: &SqlitePool) -> Result<bool> {
     type Job = (String, Vec<u8>, Vec<u8>, u8, bool);
     let Some((id,wrapped,pending,ecc,compressed))=sqlx::query_as::<_,Job>(
         "UPDATE entries SET encoding=1,retry=unixepoch()+min(3600,10*(1<<min(9,failures))),failures=failures+1
-         WHERE rowid=(SELECT rowid FROM live_entries WHERE encoding=0 AND pending IS NOT NULL AND deleted_at IS NOT NULL
+         WHERE rowid=(SELECT rowid FROM live_entries WHERE encoding=0 AND pending IS NOT NULL AND event IS NOT NULL
          AND retry<=unixepoch() ORDER BY rowid LIMIT 1) RETURNING id,wrapped,pending,ecc,compressed")
         .fetch_optional(pool).await? else{return Ok(false)};
     let result = process_job(pool, &id, wrapped, pending, Profile { ecc, compressed }).await;

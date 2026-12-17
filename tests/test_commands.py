@@ -13,6 +13,7 @@ class PrivateCommands(unittest.IsolatedAsyncioTestCase):
         for cmd, query in [
             ("/archive", {"event": ""}),
             ("/media", {"media": True}),
+            ("/edited", {"event": "edited"}),
             ("/deleted", {"event": "deleted"}),
             ("/history " + "AB" * 12, {"id": "ab" * 12}),
         ]:

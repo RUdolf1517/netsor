@@ -187,7 +187,9 @@ class Archive(unittest.IsolatedAsyncioTestCase):
                         {"update_id": 125, "edited_business_message": msg}
                     ),
                 )
-                self.assertFalse((await rpc(1, "list"))["rows"])
+                edited = (await rpc(1, "list", event="edited"))["rows"]
+                self.assertEqual(len(edited), 2)
+                self.assertFalse((await rpc(1, "list", event="deleted"))["rows"])
                 self.assertFalse(
                     (await rpc(1, "check", chat=2, origin="abc", author=1))["allowed"]
                 )
@@ -208,7 +210,7 @@ class Archive(unittest.IsolatedAsyncioTestCase):
                     len((await rpc(1, "list", event="deleted"))["rows"]), 1
                 )
                 self.assertEqual(
-                    len((await rpc(1, "history", id=items[0][0]))["rows"]), 1
+                    len((await rpc(1, "history", id=items[0][0]))["rows"]), 2
                 )
                 for action in [
                     "home",

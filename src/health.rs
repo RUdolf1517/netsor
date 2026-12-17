@@ -90,7 +90,7 @@ pub async fn report(db: &SqlitePool) -> Result<Value> {
     let b = Budget::read()?;
     let (pending, age, failed): (i64, i64, i64) = sqlx::query_as(
         "SELECT count(*),coalesce(unixepoch()-min(created),0),count(*) FILTER(WHERE failures>1)
-         FROM entries WHERE pending IS NOT NULL AND deleted_at IS NOT NULL",
+         FROM entries WHERE pending IS NOT NULL AND event IS NOT NULL",
     )
     .fetch_one(db)
     .await?;

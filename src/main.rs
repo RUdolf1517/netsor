@@ -51,7 +51,7 @@ async fn execute(pool: &SqlitePool, owner: u64, line: &str) -> Result<Value, sql
             return Ok(json!({"error":"denied"}));
         }
         let valid = match name.as_str() {
-            "graphics" | "deletions" | "dialog" | "media" | "opt_in" | "search" => {
+            "graphics" | "edits" | "deletions" | "dialog" | "media" | "opt_in" | "search" => {
                 matches!(v, 0 | 1)
             }
             "retention_days" => (1..=3650).contains(&v),
@@ -67,12 +67,13 @@ async fn execute(pool: &SqlitePool, owner: u64, line: &str) -> Result<Value, sql
             .execute(pool)
             .await?;
     }
-    let (opt_in, search): (bool, bool) = sqlx::query_as("SELECT opt_in,search FROM settings")
-        .fetch_one(pool)
-        .await?;
+    let (opt_in, search, edits): (bool, bool, bool) =
+        sqlx::query_as("SELECT opt_in,search,edits FROM settings")
+            .fetch_one(pool)
+            .await?;
     let (graphics,dialog,deletions,media,retention_days,markdown_threshold):(bool,bool,bool,bool,i64,i64)=sqlx::query_as("SELECT graphics,dialog,deletions,media,retention_days,markdown_threshold FROM settings WHERE id=1").fetch_one(pool).await?;
     Ok(
-        json!({"opt_in":opt_in,"search":search, "graphics":graphics,"dialog":dialog,"deletions":deletions,"media":media,"retention_days":retention_days,"markdown_threshold":markdown_threshold }),
+        json!({"edits":edits,"opt_in":opt_in,"search":search, "graphics":graphics,"dialog":dialog,"deletions":deletions,"media":media,"retention_days":retention_days,"markdown_threshold":markdown_threshold }),
     )
 }
 

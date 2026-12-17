@@ -142,7 +142,7 @@ async def capture(bot, owner, m, edited, revision):
         if details.message_auto_delete_time or details.has_protected_content:
             return
     cfg = await settings(owner)
-    if not (cfg["deletions"] or cfg["dialog"]):
+    if not (cfg["deletions"] or cfg.get("edits") or cfg["dialog"]):
         return
     file = attachment(m)
     if file and not cfg["media"]:
@@ -239,11 +239,23 @@ async def send_archive(bot, uid, entry, buf):
                     }.get(meta["kind"], "bin")
                 )
             ).name
-            await bot.send_document(
-                uid,
-                ArchivedFile(z, name),
-                protect_content=True,
-            )
+            sender = {
+                "photo": "send_photo",
+                "voice": "send_voice",
+                "video_note": "send_video_note",
+            }.get(meta["kind"])
+            if sender:
+                from aiogram.exceptions import TelegramBadRequest
+
+                try:
+                    await getattr(bot, sender)(
+                        uid, ArchivedFile(z, name), protect_content=True
+                    )
+                    return
+                except TelegramBadRequest:
+                    # Telegram can reject a native preview. Keep the exact file.
+                    pass
+            await bot.send_document(uid, ArchivedFile(z, name), protect_content=True)
 
 
 def board(pgn):
