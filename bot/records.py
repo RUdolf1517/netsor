@@ -1,8 +1,10 @@
 import base64
 import difflib
+import hashlib
 import html
 import io
 import json
+import re
 import shutil
 import tempfile
 import zipfile
@@ -259,20 +261,48 @@ async def send_archive(bot, uid, entry, buf):
             await bot.send_document(uid, ArchivedFile(z, name), protect_content=True)
 
 
-def board(pgn):
-    import cairosvg
-    import chess.pgn
-    import chess.svg
+_DATA_GAME = re.compile(rb'(?m)^\[Shachofen "2"\]\r?\n\[Segment "[1-9][0-9]*"\]')
 
-    game = chess.pgn.read_game(io.StringIO(pgn[:65536].decode("utf8", errors="ignore")))
-    if not game or game.errors:
+
+def board_position(pgn, entry=""):
+    import chess.pgn
+
+    # Segment zero can span several games. Only sample encrypted record games.
+    digest = hashlib.sha256(entry.encode("ascii"))
+    digest.update(pgn)
+    seed = digest.digest()
+    start = 0
+    if pgn.startswith(b"[Shachofen "):
+        first = _DATA_GAME.search(pgn)
+        if first is None:
+            raise ValueError("missing data segment")
+        offset = first.start() + int.from_bytes(seed[:8], "big") % (len(pgn) - first.start())
+        selected = _DATA_GAME.search(pgn, offset) or first
+        start = selected.start()
+    # Keep memory bounded even for multipart archives with thousands of games.
+    sample = pgn[start : start + 65536].decode("utf8", errors="ignore")
+    game = chess.pgn.read_game(io.StringIO(sample))
+    if game is None or game.errors:
         raise ValueError("game")
     pos = game.board()
-    for i, move in enumerate(game.mainline_moves()):
+    moves = list(game.mainline_moves())
+    if not moves:
+        raise ValueError("empty game")
+    lower = min(32, len(moves))
+    upper = min(96, len(moves))
+    ply = lower + int.from_bytes(seed[8:16], "big") % (upper - lower + 1)
+    for move in moves[:ply]:
         pos.push(move)
-        if i == 23:
-            break
-    return cairosvg.svg2png(bytestring=chess.svg.board(pos, size=320).encode())
+    return pos
+
+
+def board(pgn, entry=""):
+    import cairosvg
+    import chess.svg
+
+    pos = board_position(pgn, entry)
+    svg = chess.svg.board(pos, lastmove=pos.peek(), size=320)
+    return cairosvg.svg2png(bytestring=svg.encode())
 
 
 def transcript(items, fmt):
