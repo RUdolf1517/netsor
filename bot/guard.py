@@ -37,6 +37,16 @@ def confirmation(uid, action):
     return "confirm:" + token
 
 
+def is_dialog_confirmation(uid, data):
+    item = _pending.get(uid)
+    return bool(
+        item
+        and data == "confirm:" + item[0]
+        and item[1] >= monotonic()
+        and item[2] in ("set:dialog:0", "set:dialog:1")
+    )
+
+
 def consume(uid, token):
     item = _pending.get(uid)
     if not item or item[0] != token or item[1] < monotonic():

@@ -11,6 +11,7 @@ from aiogram.exceptions import (
 )
 from aiogram.types import Update
 
+from .guard import is_dialog_confirmation
 from .ipc import StoragePressure, rpc, settings
 from .scheduler import consume
 
@@ -24,12 +25,24 @@ class Work:
         return getattr(self.original, key)
 
 
-async def receive(bot, owner, allowed, wake):
+def outgoing(update, owner):
+    msg = update.business_message or update.edited_business_message
+    return bool(
+        msg
+        and msg.from_user
+        and msg.from_user.id == owner
+        and not msg.message_auto_delete_timer_changed
+    )
+
+
+async def receive(bot, owner, allowed, wake, transitions=None):
     async with asyncio.timeout(360) as watchdog:
-        await receive_loop(bot, owner, allowed, wake, watchdog)
+        await receive_loop(bot, owner, allowed, wake, watchdog, transitions)
 
 
-async def receive_loop(bot, owner, allowed, wake, watchdog):
+async def receive_loop(bot, owner, allowed, wake, watchdog, transitions=None):
+    if transitions is None:
+        transitions = set()
     offset = None
     while True:
         try:
@@ -39,12 +52,18 @@ async def receive_loop(bot, owner, allowed, wake, watchdog):
             if not updates:
                 watchdog.reschedule(asyncio.get_running_loop().time() + 360)
             for update in updates:
-                msg = update.business_message or update.edited_business_message
+                # Register before inbox_put can wake a concurrent consumer.
+                # Confirmation tokens are process-local and expire on restart.
+                callback = update.callback_query
                 if (
-                    msg
-                    and msg.from_user
-                    and msg.from_user.id == owner
-                    and not msg.message_auto_delete_timer_changed
+                    callback
+                    and callback.from_user.id == owner
+                    and is_dialog_confirmation(owner, callback.data)
+                ):
+                    transitions.add(update.update_id)
+                if (
+                    outgoing(update, owner)
+                    and not transitions
                     and not (await settings(owner))["dialog"]
                 ):
                     offset = update.update_id + 1
@@ -94,7 +113,10 @@ async def dispatch_work(bot, owner, handle, work):
     if control and not (await rpc(owner, "inbox_claim", seq=seq))["claimed"]:
         return
     try:
-        await handle(bot, owner, update)
+        # A queued confirmation may have enabled, disabled or failed to
+        # change dialog capture. Decide in scheduler order before discovery.
+        if not outgoing(update, owner) or (await settings(owner))["dialog"]:
+            await handle(bot, owner, update)
     except Exception as error:
         if control:
             logging.warning("Control outcome uncertain; inspect /inbox")
@@ -135,6 +157,7 @@ async def dispatch_work(bot, owner, handle, work):
 
 async def run(bot, owner, allowed, handle, has_media):
     wake = asyncio.Event()
+    transitions = set()
 
     async def fetch(offset, timeout):
         wake.clear()
@@ -148,7 +171,8 @@ async def run(bot, owner, allowed, handle, has_media):
 
     async def dispatch(work):
         await dispatch_work(bot, owner, handle, work)
+        transitions.discard(work.original.update_id)
 
     async with asyncio.TaskGroup() as group:
-        group.create_task(receive(bot, owner, allowed, wake))
+        group.create_task(receive(bot, owner, allowed, wake, transitions))
         group.create_task(consume(fetch, dispatch, TelegramRetryAfter, has_media))
