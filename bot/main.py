@@ -10,7 +10,9 @@ from aiogram.client.telegram import TelegramAPIServer
 from aiogram.exceptions import (
     TelegramBadRequest,
     TelegramForbiddenError,
+    TelegramNetworkError,
     TelegramRetryAfter,
+    TelegramServerError,
 )
 from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -205,6 +207,12 @@ async def cleanup(bot, owner):
     for dest, mid in (await rpc(owner, "cleanup"))["rows"]:
         try:
             await bot.delete_message(dest, mid)
+        except TelegramRetryAfter:
+            # Respect the server's cooldown across the entire delivery loop.
+            raise
+        except (TelegramNetworkError, TelegramServerError, OSError):
+            await rpc(owner, "defer_cleanup", chat=dest, mid=mid)
+            continue
         except (TelegramBadRequest, TelegramForbiddenError) as error:
             missing = (
                 isinstance(error, TelegramBadRequest)
