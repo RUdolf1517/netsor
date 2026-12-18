@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from bot.ipc import rpc
+from bot.records import board_position
 
 BIN = Path(
     os.getenv("NETSOR_SHACHOFEN_BIN", "target/shachofen/release/shachofen")
@@ -97,6 +98,8 @@ class Archive(unittest.IsolatedAsyncioTestCase):
                         break
                     await asyncio.sleep(0.2)
                 self.assertEqual(job["id"], entry)
+                position = board_position(base64.b64decode(job["data"]), entry)
+                self.assertGreater(position.ply(), 0)
                 self.assertNotIn("секрет".encode(), base64.b64decode(job["data"]))
                 self.assertNotIn("data", await rpc(1, "next"))
                 with self.assertRaises(PermissionError):

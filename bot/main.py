@@ -273,7 +273,7 @@ async def deliver(bot, owner, name):
             await rpc(owner, "ack", id=key, n=n, mid=sent.message_id)
             if job["graphics"] and not n:
                 try:
-                    png = await asyncio.to_thread(board, raw)
+                    png = await asyncio.to_thread(board, raw, key)
                     photo = await bot.send_photo(
                         chat, BufferedInputFile(png, filename="board.png")
                     )
