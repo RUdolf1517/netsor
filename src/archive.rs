@@ -140,7 +140,7 @@ pub async fn handle(
             )
             .fetch_one(db)
             .await?;
-            let (count,pending,failed,uncertain):(i64,i64,i64,i64)=query_as("SELECT count(*),count(pending),count(CASE WHEN failures>1 THEN 1 END),(SELECT count(*) FROM parts WHERE state IN (1,3)) FROM live_entries WHERE event IS NOT NULL").fetch_one(db).await?;
+            let (count,pending,failed,uncertain):(i64,i64,i64,i64)=query_as("SELECT count(*),count(pending),count(CASE WHEN failures>1 THEN 1 END),(SELECT count(*) FROM parts WHERE state=3 OR (state=1 AND active_until<=unixepoch())) FROM live_entries WHERE event IS NOT NULL").fetch_one(db).await?;
             return Ok(if root {
                 json!({"root":true,"enabled":enabled,"admin":true,"connected":connected,"destination":destination,"count":count,"pending":pending,"failed":failed,"uncertain":uncertain,"crypto":master().is_ok()})
             } else {

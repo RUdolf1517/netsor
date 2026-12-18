@@ -133,6 +133,9 @@ pub fn compact() -> bool {
 
 pub fn render(data: Vec<u8>) -> Result<Vec<u8>> {
     if !data.starts_with(b"NSV2\0") {
+        ensure!(data.starts_with(b"[Shachofen "));
+        let packed = pack(&data)?;
+        ensure!(packed.starts_with(b"NSV2\0"));
         return Ok(data);
     }
     let pgn = invoke(&[], &data, None, Some("render"))?;
@@ -458,7 +461,13 @@ mod tests {
         assert_eq!(convert(&key, &pgn, None).unwrap(), body);
         if compact() {
             assert!(pgn.starts_with(b"NSV2\0"));
+            let mut damaged = pgn.clone();
+            damaged[0] ^= 1;
+            assert!(render(damaged).is_err());
+            assert!(render(b"unknown".to_vec()).is_err());
+            assert!(render(b"[Shachofen broken".to_vec()).is_err());
             let carrier = render(pgn).unwrap();
+            assert_eq!(render(carrier.clone()).unwrap(), carrier);
             assert_eq!(convert(&key, &carrier, None).unwrap(), body);
         }
     }

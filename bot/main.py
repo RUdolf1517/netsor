@@ -258,7 +258,7 @@ async def deliver(bot, owner, name):
                 )
             except TelegramRetryAfter as e:
                 await asyncio.sleep(e.retry_after + 1)
-                await rpc(owner, "retry", id=key, n=n)
+                await rpc(owner, "retry", id=key, n=n, attempt=job["attempt"])
                 continue
             except Exception:
                 await notify(
@@ -270,7 +270,12 @@ async def deliver(bot, owner, name):
                 )
                 await asyncio.sleep(5)
                 continue
-            await rpc(owner, "ack", id=key, n=n, mid=sent.message_id)
+            receipt = await rpc(
+                owner, "ack", id=key, n=n, mid=sent.message_id,
+                chat=chat, attempt=job["attempt"],
+            )
+            if not receipt["accepted"]:
+                continue
             if job["graphics"] and not n:
                 try:
                     png = await asyncio.to_thread(board, raw, key)
