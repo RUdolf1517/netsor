@@ -27,9 +27,15 @@ if [ "$1" = --version ]; then echo 'experimental v2'; exit; fi
 root=$(dirname "$0")
 touch "$root/$1.started"
 while [ -f "$root/$1.wait" ]; do sleep 0.02; done
-cp in out
+case "$1" in
+    encode) { printf '[Shachofen '; cat in; } > out ;;
+    decode) tail -c +12 in > out ;;
+    pack) printf 'NSV2\\000test' > out ;;
+    *) exit 1 ;;
+esac
 """)
         codec.chmod(0o700)
+        (self.root / "netsor-v2").symlink_to(codec)
         self.enterContext(
             patch.dict(
                 os.environ,
@@ -38,6 +44,7 @@ cp in out
                 NETSOR_DATABASE_PATH=str(self.db),
                 NETSOR_MASTER_KEY_FILE=str(key),
                 NETSOR_SHACHOFEN_BIN=str(codec),
+                NETSOR_COMPACT="0",
                 NETSOR_MIN_FREE_MIB="0",
             )
         )
@@ -94,7 +101,7 @@ cp in out
         self.assertNotIn("id", await rpc(1, "next"))
         other = await rpc(1, "next")
         self.assertNotEqual(other["id"], key)
-        await rpc(1, "ack", id=other["id"], n=other["n"], mid=55)
+        await self.ack(other, 55)
         for _ in range(2):
             with db:
                 db.execute("UPDATE parts SET render_due=0")
@@ -232,6 +239,35 @@ cp in out
             await restore(bot, 1, entry)
             sender.assert_awaited_once()
 
+    async def ack(self, job, mid):
+        fields = {k: job[k] for k in ("id", "n", "chat", "attempt")}
+        return (await rpc(1, "ack", mid=mid, **fields))["accepted"]
+
+    async def test_live_retry_and_duplicate_receipts(self):
+        entry = (await rpc(1, "save", **self.src, data=self.data))["id"]
+        await rpc(1, "deleted", origin="fake", chat=2, mid=1)
+        await self.ready()
+        job = await rpc(1, "next")
+        await rpc(1, "retry", id=entry)
+        self.assertEqual((await rpc(1, "uncertain"))["ids"], [])
+        self.assertNotIn("id", await rpc(1, "next"))
+        self.assertTrue(await self.ack(job, 80))
+        self.assertFalse(await self.ack(job, 80))
+        for _ in range(2):
+            await rpc(1, "graphic", id=entry, chat=-7, mid=81)
+        self.assertEqual((await rpc(1, "cleanup"))["rows"], [])
+
+    async def test_erase_during_delivery(self):
+        entry = (await rpc(1, "save", **self.src, data=self.data))["id"]
+        await rpc(1, "deleted", origin="fake", chat=2, mid=1)
+        await self.ready()
+        job = await rpc(1, "next")
+        await rpc(1, "erase", id=entry)
+        for _ in range(2):
+            self.assertFalse(await self.ack(job, 90))
+            await rpc(1, "graphic", id=entry, chat=-7, mid=91)
+        self.assertEqual((await rpc(1, "cleanup"))["rows"], [[-7, 90], [-7, 91]])
+
     async def test_crash_and_ambiguous_delivery(self):
         gate = self.root / "encode.wait"
         gate.touch()
@@ -249,8 +285,11 @@ cp in out
             db.execute("UPDATE entries SET retry=0")
         await self.boot()
         await self.ready()
-        self.assertEqual((await rpc(1, "next"))["id"], entry)
+        old = await rpc(1, "next")
+        self.assertEqual(old["id"], entry)
         await self.stop()
+        with sqlite3.connect(self.db) as db:
+            db.execute("UPDATE parts SET active_until=unixepoch()-1")
         await self.boot()
         self.assertEqual((await rpc(1, "uncertain"))["ids"], [entry])
         self.assertNotIn("id", await rpc(1, "next"))
@@ -262,13 +301,18 @@ cp in out
                 (entry,),
             )
         await rpc(1, "retry", id=entry, n=1)
-        self.assertEqual((await rpc(1, "next"))["n"], 1)
-        await rpc(1, "ack", id=entry, n=1, mid=56)
+        part = await rpc(1, "next")
+        self.assertEqual(part["n"], 1)
+        await rpc(1, "retry", id=entry, n=1, attempt=part["attempt"])
+        self.assertTrue(await self.ack(await rpc(1, "next"), 56))
         self.assertNotIn("id", await rpc(1, "next"))
         self.assertEqual((await rpc(1, "uncertain"))["ids"], [entry])
         await rpc(1, "retry", id=entry)
-        self.assertEqual((await rpc(1, "next"))["id"], entry)
-        await rpc(1, "ack", id=entry, n=0, mid=55)
+        job = await rpc(1, "next")
+        self.assertEqual(job["id"], entry)
+        self.assertFalse(await self.ack(old, 54))
+        self.assertTrue(await self.ack(job, 55))
+        self.assertEqual((await rpc(1, "cleanup"))["rows"], [[-7, 54]])
         self.assertNotIn("id", await rpc(1, "next"))
 
     async def test_revocation_and_expiry_during_decode(self):

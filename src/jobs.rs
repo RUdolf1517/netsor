@@ -7,14 +7,36 @@ use sqlx::{SqlitePool, query, query_as, query_scalar};
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Command<'a> {
     Next,
-    Graphic { id: &'a str, chat: i64, mid: i64 },
-    Ack { id: &'a str, n: i64, mid: i64 },
-    Retry { id: &'a str, n: Option<i64> },
-    RetryRender { id: &'a str },
+    Graphic {
+        id: &'a str,
+        chat: i64,
+        mid: i64,
+    },
+    Ack {
+        id: &'a str,
+        n: i64,
+        mid: i64,
+        chat: i64,
+        attempt: i64,
+    },
+    Retry {
+        id: &'a str,
+        n: Option<i64>,
+        attempt: Option<i64>,
+    },
+    RetryRender {
+        id: &'a str,
+    },
     Uncertain,
     Cleanup,
-    DeferCleanup { chat: i64, mid: i64 },
-    Cleaned { chat: i64, mid: i64 },
+    DeferCleanup {
+        chat: i64,
+        mid: i64,
+    },
+    Cleaned {
+        chat: i64,
+        mid: i64,
+    },
 }
 
 pub async fn handle(db: &SqlitePool, command: Command<'_>) -> Result<Value> {
@@ -40,45 +62,102 @@ pub async fn handle(db: &SqlitePool, command: Command<'_>) -> Result<Value> {
                     .await?;
                     return Ok(json!({"ok":true}));
                 };
-                let res =
-                    query("UPDATE parts SET state=1,dest=?,render_failures=0,render_due=0 WHERE entry=? AND n=? AND state=0 AND render_due<=unixepoch() AND (SELECT destination FROM config)=? AND EXISTS(SELECT 1 FROM live_entries WHERE id=entry AND event IS NOT NULL)")
-                        .bind(dest)
-                        .bind(&id)
-                        .bind(n)
-                        .bind(dest)
-                        .execute(db)
-                        .await?;
-                if res.rows_affected() == 1 {
+                let attempt = query_scalar::<_, i64>(
+                    "UPDATE parts SET state=1,dest=?,attempt=attempt+1,
+                     active_until=unixepoch()+600,render_failures=0,render_due=0
+                     WHERE entry=? AND n=? AND state=0 AND render_due<=unixepoch()
+                     AND (SELECT destination FROM config)=?
+                     AND EXISTS(SELECT 1 FROM live_entries WHERE id=entry AND event IS NOT NULL)
+                     RETURNING attempt",
+                )
+                .bind(dest)
+                .bind(&id)
+                .bind(n)
+                .bind(dest)
+                .fetch_optional(db)
+                .await?;
+                if let Some(attempt) = attempt {
                     return Ok(
-                        json!({"id":id,"n":n,"chat":dest,"data":B64.encode(bytes),"created":created,"graphics":graphics}),
+                        json!({"attempt":attempt,"id":id,"n":n,"chat":dest,"data":B64.encode(bytes),"created":created,"graphics":graphics}),
                     );
                 }
             }
         }
         Graphic { id, chat, mid } => {
-            query("INSERT INTO graphics VALUES(?,?,?)")
-                .bind(id)
+            let mut tx = db.begin().await?;
+            query(
+                "INSERT OR IGNORE INTO graphics(entry,dest,sent)
+                 SELECT id,?,? FROM live_entries WHERE id=?",
+            )
+            .bind(chat)
+            .bind(mid)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+            query(
+                "INSERT OR IGNORE INTO cleanup(dest,sent)
+                 SELECT ?,? WHERE NOT EXISTS(SELECT 1 FROM graphics WHERE dest=? AND sent=?)",
+            )
+            .bind(chat)
+            .bind(mid)
+            .bind(chat)
+            .bind(mid)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+        }
+        Ack {
+            id,
+            n,
+            mid,
+            chat,
+            attempt,
+        } => {
+            let mut tx = db.begin().await?;
+            let accepted = query(
+                "UPDATE parts SET state=2,sent=?,active_until=0
+                 WHERE entry=? AND n=? AND state=1 AND dest=? AND attempt=?
+                 AND EXISTS(SELECT 1 FROM live_entries WHERE id=entry)",
+            )
+            .bind(mid)
+            .bind(id)
+            .bind(n)
+            .bind(chat)
+            .bind(attempt)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            if accepted == 0 {
+                // A duplicate receipt for an already recorded post is harmless.
+                query(
+                    "INSERT OR IGNORE INTO cleanup(dest,sent)
+                     SELECT ?,? WHERE NOT EXISTS(SELECT 1 FROM parts WHERE dest=? AND sent=?)",
+                )
                 .bind(chat)
                 .bind(mid)
-                .execute(db)
-                .await?;
-        }
-        Ack { id, n, mid } => {
-            query("UPDATE parts SET state=2,sent=? WHERE entry=? AND n=? AND state=1")
+                .bind(chat)
                 .bind(mid)
-                .bind(id)
-                .bind(n)
-                .execute(db)
+                .execute(&mut *tx)
                 .await?;
+            }
+            tx.commit().await?;
+            return Ok(json!({"ok":true,"accepted":accepted == 1}));
         }
-        Retry { id, n } => {
-            // Only an explicit operator retry may reset all uncertain parts.
-            query("UPDATE parts SET state=0 WHERE entry=? AND state=1 AND (? IS NULL OR n=?)")
-                .bind(id)
-                .bind(n)
-                .bind(n)
-                .execute(db)
-                .await?;
+        Retry { id, n, attempt } => {
+            // Only a rate-limit response for this exact attempt can end a live lease.
+            query(
+                "UPDATE parts SET state=0,active_until=0 WHERE entry=? AND state=1
+                 AND ((? IS NULL AND active_until<=unixepoch() AND (? IS NULL OR n=?))
+                      OR (attempt=? AND n=?))",
+            )
+            .bind(id)
+            .bind(attempt)
+            .bind(n)
+            .bind(n)
+            .bind(attempt)
+            .bind(n)
+            .execute(db)
+            .await?;
         }
         RetryRender { id } => {
             query(
@@ -93,10 +172,11 @@ pub async fn handle(db: &SqlitePool, command: Command<'_>) -> Result<Value> {
                 query_scalar("SELECT DISTINCT entry FROM parts WHERE state=3 LIMIT 10")
                     .fetch_all(db)
                     .await?;
-            let ids: Vec<String> =
-                query_scalar("SELECT DISTINCT entry FROM parts WHERE state=1 LIMIT 10")
-                    .fetch_all(db)
-                    .await?;
+            let ids: Vec<String> = query_scalar(
+                "SELECT DISTINCT entry FROM parts WHERE state=1 AND active_until<=unixepoch() LIMIT 10",
+            )
+            .fetch_all(db)
+            .await?;
             return Ok(json!({"ids":ids,"render":render}));
         }
         Cleanup => {

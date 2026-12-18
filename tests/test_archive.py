@@ -133,7 +133,7 @@ class Archive(unittest.IsolatedAsyncioTestCase):
                     with patch.dict(os.environ, NETSOR_MASTER_KEY_FILE=str(wrong)):
                         with self.assertRaises(subprocess.CalledProcessError):
                             recovery.manifest(copy)
-                await rpc(1, "ack", id=entry, n=0, mid=100)
+                await rpc(1, "ack", id=entry, n=0, mid=100, chat=-123, attempt=job["attempt"])
                 await rpc(1, "graphic", id=entry, chat=-123, mid=101)
                 with sqlite3.connect(d + "/db") as con:
                     con.execute("UPDATE parts SET pgn=x'0001'")
@@ -350,6 +350,8 @@ class Archive(unittest.IsolatedAsyncioTestCase):
         ):
             key = Path(d) / "key"
             codec = Path(d) / "codec"
+            (Path(d) / "netsor-v2").symlink_to(BIN.with_name("netsor-v2"))
+            os.environ["NETSOR_COMPACT"] = "0"
             key.write_bytes(os.urandom(32))
             codec.symlink_to(BIN)
 
