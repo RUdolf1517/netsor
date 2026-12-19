@@ -12,7 +12,7 @@ def journal(owner):
     if os.getenv("NETSOR_MANAGED") == "1":
         root = Path("/var/lib/netsor-control/inbox")
     else:
-        root = Path(os.getenv("NETSOR_RUNTIME_DIR", ".run"))
+        root = Path(os.environ["NETSOR_RUNTIME_DIR"])
     folder = root / "receipts"
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     return folder / f"{owner}.json"
