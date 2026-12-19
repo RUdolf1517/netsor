@@ -117,7 +117,9 @@ pub async fn report(db: &SqlitePool) -> Result<Value> {
             line.split_whitespace().nth(1)?.parse::<u64>().ok()
         })
         .map(|kb| kb * 1024);
-    let codec = crate::crypto::master().is_ok()
+    let helper = crate::crypto::helper_ready();
+    let codec = helper
+        && crate::crypto::master().is_ok()
         && env::var("NETSOR_SHACHOFEN_BIN").is_ok_and(|bin| Path::new(&bin).is_file());
     let backup = env::var("NETSOR_BACKUP_MARKER")
         .ok()
@@ -126,7 +128,7 @@ pub async fn report(db: &SqlitePool) -> Result<Value> {
     let recent = now().saturating_sub(LAST_PRESSURE.load(Ordering::Relaxed)) < 90;
     Ok(json!({
         "db": b.db, "wal": b.wal, "free": b.disk, "scratch": b.scratch, "quota": b.quota,
-        "pressure": recent || !b.fits(MIB, MIB), "rss":rss, "codec":codec, "backup":backup,
+        "pressure": recent || !b.fits(MIB, MIB), "rss":rss, "helper":helper, "codec":codec, "backup":backup,
         "pending":pending, "age":age, "failed":failed, "inbox":inbox, "lost":lost,
         "uncertain":uncertain, "ready":ready, "cleanup":cleanup, "completed_5m":rate,
         "stalled":age>=900 && rate==0, "engine":env!("CARGO_PKG_VERSION"),

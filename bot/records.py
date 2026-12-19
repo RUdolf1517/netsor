@@ -305,11 +305,12 @@ def board(pgn, entry=""):
     return cairosvg.svg2png(bytestring=svg.encode())
 
 
-def transcript(items, fmt):
+def transcript(items, fmt, scope="dialog"):
     previous = {}
     result = []
     # Sort album items by Telegram message ID and preserve revision order.
-    items.sort(key=lambda m: (m["date"], m["message"]))
+    if scope == "album":
+        items = sorted(items, key=lambda m: (m["date"], m["message"]))
     for m in items:
         mid = m["message"]
         text = m["text"]
@@ -413,7 +414,7 @@ async def export_dialog(
                     "No available messages in the selected range.",
                 ),
             )
-        body = transcript(items, fmt)
+        body = transcript(items, fmt, scope)
         if media:
             archive.writestr("dialog." + fmt, body)
     raw = out.getvalue() if media else body

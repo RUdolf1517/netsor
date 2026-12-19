@@ -48,6 +48,14 @@ class Host(unittest.TestCase):
             )
             (root / "controller").write_text(controller)
             for name, body in {
+                "mv": """dest=${!#}
+                if [[ $dest == */control/* && -f fail-${dest##*/} && -d control/inbox/online ]]; then
+                    if [[ $dest != */result ]] || grep -qx done "$2"; then
+                        rm "fail-${dest##*/}"
+                        exit 1
+                    fi
+                fi
+                exec /bin/mv "$@" """,
                 "sleep": "exit 0",
                 "mkdir": """if [[ -f fail-backup && $* == *backups* ]]; then exit 1; fi
                 exec /bin/mkdir "$@" """,
@@ -99,7 +107,80 @@ class Host(unittest.TestCase):
                 )
             conn.close()
             (root / "fail").unlink()
+            (state / ".current").mkdir()
+            for field in ("current", "staged", "result"):
+                (root / f"fail-{field}").touch()
+                self.assertEqual(dispatch("update-v2"), 0)
+                self.assertFalse((root / f"fail-{field}").exists())
+                self.assertEqual((state / "current").read_text().strip(), "v2")
+                self.assertEqual((state / "staged").read_text().strip(), "")
+                self.assertEqual((state / "result").read_text().strip(), "done")
+                self.assertTrue(online.is_dir())
+                (app / "current").unlink()
+                (app / "current").symlink_to(app / "releases/v1")
+                (state / "current").write_text("v1")
+                (state / "staged").write_text("v2")
+            # Recreate an interruption after the candidate has gone online.
+            (app / "current").unlink()
+            (app / "current").symlink_to(app / "releases/v2")
+            (state / "result").write_text("busy")
+            with sqlite3.connect(db) as conn:
+                conn.execute("UPDATE example SET t='candidate'")
+            snapshots = list((root / "backups").iterdir())
             self.assertEqual(dispatch("update-v2"), 0)
+            self.assertEqual(list((root / "backups").iterdir()), snapshots)
+            self.assertFalse((state / "staged").read_text().strip())
+            self.assertEqual((state / "result").read_text().strip(), "done")
+            with sqlite3.connect(db) as conn:
+                self.assertEqual(conn.execute("SELECT t FROM example").fetchone(), ("candidate",))
             self.assertEqual((app / "current").resolve().name, "v2")
             self.assertEqual((state / "current").read_text().strip(), "v2")
             self.assertEqual(dispatch("restart"), 0)
+
+    def test_docker_stage_retry(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        state = root / "control"
+        releases = root / "app/releases"
+        for directory in (state, releases / "v1", root / "scripts"):
+            directory.mkdir(parents=True)
+        (root / "app/current").symlink_to(releases / "v1")
+        (state / "current").write_text("v1")
+        (state / "mode").write_text("docker")
+        (state / "staged").touch()
+        script = Path("scripts/install.sh").read_text().replace("$EUID", "0")
+        for old, new in [
+            ("/var/lib/netsor-control", state),
+            ("/opt/netsor", root / "app"),
+            ("/run/netsor-maintenance.lock", root / "lock"),
+        ]:
+            script = script.replace(old, str(new))
+        (root / "scripts/install.sh").write_text(script)
+        for tool, cmd in {
+            "docker": "echo called >> calls; [ $1 = tag ] || test ! -f fail",
+            "id": "echo 1000",
+        }.items():
+            (root / tool).write_text("#!/bin/sh\n" + cmd + "\n")
+            (root / tool).chmod(0o755)
+
+        def stage(version="v2"):
+            return subprocess.run(
+                ["bash", "scripts/install.sh", "docker", "stage", version, "a"*64],
+                cwd=root, env=dict(os.environ, PATH=f"{root}:/usr/bin:/bin"),
+                capture_output=True,
+            ).returncode
+
+        (root / "fail").touch()
+        self.assertNotEqual(stage(), 0)
+        (root / "fail").unlink()
+        self.assertNotEqual(stage(), 0)  # missing compose.yaml
+        self.assertEqual(list(releases.iterdir()), [releases / "v1"])
+        (root / "compose.yaml").write_text("services: {}")
+        (state / ".staged").mkdir()
+        self.assertNotEqual(stage(), 0)
+        self.assertTrue((releases / "v2/compose.env").is_file())
+        (state / ".staged").rmdir()
+        self.assertEqual(stage(), 0)
+        self.assertEqual((state / "staged").read_text().strip(), "v2")
+        calls = (root / "calls").read_text()
+        self.assertNotEqual(stage("v1"), 0)
+        self.assertEqual((root / "calls").read_text(), calls)

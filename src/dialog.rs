@@ -102,7 +102,9 @@ pub async fn handle(
     } else {
         query_as(
             "SELECT e.rowid,e.id,e.wrapped,e.pending FROM live_entries e
-                WHERE e.chat=?1 AND e.rowid>?2 AND e.created>=?3 AND e.created<?4
+                WHERE e.chat=?1 AND e.rowid>?2
+                AND (CASE WHEN ?5='dialog' THEN e.received_at ELSE e.created END) >= ?3
+                AND (CASE WHEN ?5='dialog' THEN e.received_at ELSE e.created END) < ?4
                 AND ((?5='dialog' AND e.dialog) OR EXISTS(
                     SELECT 1 FROM live_entries a WHERE a.id=?6 AND a.event IS NOT NULL
                     AND a.chat=e.chat AND a.origin=e.origin AND ?5='timeline'

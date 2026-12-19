@@ -12,9 +12,14 @@ flock -w 60 9
 mode=$(<"$state/mode")
 [[ $mode == native || $mode == docker ]]
 write_state() {
-    printf '%s\n' "$2" > "$state/.$1"
-    chmod 644 "$state/.$1"
-    mv -Tf "$state/.$1" "$state/$1"
+    local tmp
+    tmp=$(mktemp "$state/.$1.XXXXXXXX") || return 1
+    if printf '%s\n' "$2" > "$tmp" && chmod 644 "$tmp" &&
+       mv -Tf "$tmp" "$state/$1"; then
+        return 0
+    fi
+    rm -f -- "$tmp"
+    return 1
 }
 switch_release() {
     [[ $1 =~ ^[a-zA-Z0-9._-]+$ && $1 != .* && -d $app/releases/$1 ]] || return 1
@@ -44,6 +49,29 @@ start_stack() {
 action=${1:-status}
 current=$(<"$state/current")
 staged=$(<"$state/staged")
+# Under the maintenance lock, busy means a previous controller exited.
+# Only finish activation when the selected stack has reported readiness.
+reconcile() {
+    local active
+    active=$(readlink -e "$app/current") || return 1
+    [[ $active == "$app/releases/"* && ${active%/*} == "$app/releases" ]] || return 1
+    active=${active##*/}
+    if [[ $active != "$current" || $active == "$staged" ]]; then
+        [[ -d $inbox/online && $active == "$staged" ]] || return 1
+        write_state current "$active" || return 1
+        current=$active
+        write_state staged "" || return 1
+        staged=""
+        write_state result done || return 1
+    elif [[ $(<"$state/result") == busy ]]; then
+        if [[ -d $inbox/online && -z $staged ]]; then
+            write_state result done || return 1
+        else
+            write_state result failed || return 1
+        fi
+    fi
+}
+reconcile || { echo 'Cannot reconcile active NETSOR release.' >&2; exit 1; }
 case "$action" in
     status) printf 'Mode %s\nCurrent %s\nPrepared %s\nResult %s\n' "$mode" "$current" "$staged" "$(<"$state/result")"; exit 0 ;;
     dispatch)
@@ -115,11 +143,13 @@ fi
 trap - EXIT
 trap 'write_state result failed' ERR
 if start_stack; then
+    # Retry only metadata. Never roll back a running candidate for a write error.
+    trap - ERR
     if [[ $action == update ]]; then
-        write_state current "$staged"
-        write_state staged ""
+        reconcile || reconcile || { write_state result failed; exit 1; }
+    else
+        write_state result done
     fi
-    write_state result done
 elif [[ $action == update ]]; then
     stop_stack
     switch_release "$current"

@@ -35,6 +35,10 @@ fn unpack(mut src: &[u8]) -> Result<Archive> {
 }
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--version") {
+        println!("netsor-v2 1");
+        return Ok(());
+    }
     let data = Zeroizing::new(fs::read("in")?);
     let mut out = BufWriter::new(File::create_new("out")?);
     match args.get(1).map(String::as_str) {

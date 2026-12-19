@@ -72,7 +72,7 @@ The poller retries unexpected handler errors up to five times before skipping th
 
 ## Export and privacy
 
-Open `/dialogs` and select a chat. **Format and dates** shows a command for that chat. For example, `/export 123 json 2026-01-01 2026-01-31` exports records dated within January, inclusive, using UTC archive timestamps. Choose `html`, `json` or `md`. The output includes text changes between versions and local links to available attachments. The owner must confirm delivery. For a large dialog choose shorter ranges. Decrypted files delivered through Telegram can persist beyond local retention.
+Open `/dialogs` and select a chat. **Format and dates** shows a command for that chat. For example, `/export 123 json 2026-01-01 2026-01-31` exports records dated within January, inclusive, using UTC receipt timestamps. Later edits and deletions do not move earlier versions between ranges. For records predating migration 21, the last stored timestamp serves as the receipt time. Choose `html`, `json` or `md`. The output includes text changes between versions and local links to available attachments. The owner must confirm delivery. For a large dialog choose shorter ranges. Decrypted files delivered through Telegram can persist beyond local retention.
 
 **Settings → Approve new chats** starts future chats paused. Open **Choose chats** to enable them individually. This does not change existing sources and never overrides a withdrawal. The calendar next to a chat sets an independent retention period. Select **Use default** to restore the global setting.
 

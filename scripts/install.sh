@@ -16,6 +16,8 @@ exec 9>/run/netsor-maintenance.lock
 flock -w 60 9
 if [[ $operation == stage ]]; then
     [[ -s $state/current && $(<"$state/mode") == "$mode" ]] || { echo 'Install in the same mode first.' >&2; exit 1; }
+    [[ "$app/current" -ef "$app/releases/$(<"$state/current")" && $(<"$state/current") != "$(<"$state/staged")" ]] ||
+        { echo 'Run netsorctl status to reconcile the active release first.' >&2; exit 1; }
 else
     [[ ! -e $state/current ]] || { echo 'Already installed. Use stage.' >&2; exit 1; }
     grep -Eq '^NETSOR_OWNER_ID=[1-9][0-9]+$' .env
@@ -25,8 +27,8 @@ else
     install -d -m700 /etc/netsor /var/backups/netsor
     install -d -o netsor -g netsor -m700 /var/lib/netsor "$state/inbox"
 fi
-mkdir -m755 "$dir"
 if [[ $mode == native ]]; then
+    mkdir -m755 "$dir"
     install -d -m755 "$dir"/{bin,bot}
     install -m755 target/release/netsor-engine target/shachofen/release/shachofen target/shachofen/release/netsor-v2 "$dir/bin/"
     install -m644 bot/*.py "$dir/bot/"
@@ -35,9 +37,29 @@ if [[ $mode == native ]]; then
     (cd "$dir" && "$dir/.venv/bin/python" -B -c 'import bot.main, chess, cairosvg, dotenv')
     "$dir/bin/shachofen" --version | grep 'experimental v2'
 else
+    [[ ! "$app/current" -ef "$dir" ]] || { echo 'Release already active.' >&2; exit 1; }
+    if [[ $operation == stage ]]; then
+        [[ $(<"$state/current") != "$release" ]]
+    fi
+    tmp=$(mktemp -d "$app/releases/.docker.XXXXXXXX")
+    trap 'rm -rf -- "$tmp"' EXIT
+    if [[ -n ${4:-} ]]; then
+        [[ $4 =~ ^[0-9a-f]{64}$ ]]
+        docker tag "netsor:ci-$4" "netsor:$release"
+    fi
     docker image inspect "netsor:$release" >/dev/null
-    install -m644 compose.yaml "$dir/"
-    printf 'RELEASE=%s\nAPP_UID=%s\nAPP_GID=%s\n' "$release" "$(id -u netsor)" "$(id -g netsor)" > "$dir/compose.env"
+    install -m644 compose.yaml "$tmp/"
+    uid=$(id -u netsor)
+    gid=$(id -g netsor)
+    printf 'RELEASE=%s\nAPP_UID=%s\nAPP_GID=%s\n' "$release" "$uid" "$gid" > "$tmp/compose.env"
+    chmod 755 "$tmp"
+    if [[ -e $dir || -L $dir ]]; then
+        # A previous attempt may have published the directory just before exiting.
+        [[ $operation == stage && -d $dir && ! -L $dir ]]
+        diff -qr --no-dereference "$tmp" "$dir"
+    else
+        mv -T "$tmp" "$dir"
+    fi
 fi
 if [[ $operation == stage ]]; then
     echo "$release" > "$state/.staged"

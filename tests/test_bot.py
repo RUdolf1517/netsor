@@ -280,7 +280,7 @@ class Telegram(unittest.IsolatedAsyncioTestCase):
             )
             for i, text in [(2, "<script>"), (1, "Привет"), (1, "Утро")]
         ]
-        data = json.loads(transcript(rows, "json"))
+        data = json.loads(transcript(rows, "json", "album"))
         self.assertEqual([x["message"] for x in data], [1, 1, 2])
         self.assertIn("+Утро", data[1]["diff"])
         self.assertNotIn(b"<script>", transcript(rows, "html"))
@@ -292,3 +292,19 @@ class Telegram(unittest.IsolatedAsyncioTestCase):
             command("/export 3 json 2026-01-01 2026-01-02"),
             "download:3:0:json:1767225600:1767398400",
         )
+
+class ReceiptOrder(unittest.TestCase):
+    def test_interleaved_edits(self):
+        from bot.records import transcript
+
+        for fmt in ("html", "md", "json"):
+            rows = [
+                dict(message=mid, author=2, date="2026-01-01", edited=edit,
+                     group=None, name="A", text=body)
+                for mid, body, edit in [(2, "first", None), (1, "second", None),
+                                         (2, "third", "2026-01-02")]
+            ]
+            body = transcript(rows, fmt).decode()
+            self.assertLess(body.index("first"), body.index("second"))
+            self.assertLess(body.index("second"), body.index("third"))
+            self.assertIn("+third", body)

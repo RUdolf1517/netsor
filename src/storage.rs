@@ -92,7 +92,7 @@ pub async fn handle(
                                     THEN unixepoch() ELSE created END
                        WHERE rowid=(SELECT max(rowid) FROM live_entries
                          WHERE chat=?1 AND mid=?2 AND origin=?3)
-                       AND author=chat AND deleted_at IS NULL
+                       AND author=chat AND superseded=0 AND deleted_at IS NULL
                        AND (dialog OR event IS NOT NULL OR created>unixepoch()-86400)
                        AND NOT EXISTS(SELECT 1 FROM entries WHERE chat=?1 AND mid=?2
                          AND origin=?3 AND revision=?4)",
@@ -111,7 +111,7 @@ pub async fn handle(
             query(
                     "UPDATE entries SET deleted_at=unixepoch(),created=unixepoch(),event='deleted'
                     WHERE rowid=(SELECT max(rowid) FROM live_entries WHERE chat=? AND mid=? AND origin=?)
-                    AND author=chat AND deleted_at IS NULL AND missing_edit IS NULL AND (dialog OR event IS NOT NULL OR created>unixepoch()-86400) AND (SELECT deletions FROM settings)",
+                    AND author=chat AND superseded=0 AND deleted_at IS NULL AND missing_edit IS NULL AND (dialog OR event IS NOT NULL OR created>unixepoch()-86400) AND (SELECT deletions FROM settings)",
                 )
                 .bind(chat)
                 .bind(mid)
