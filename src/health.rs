@@ -73,8 +73,34 @@ impl Budget {
     }
 }
 
-pub fn available(growth: u64, scratch: u64) -> Result<bool> {
-    let fits = Budget::read()?.fits(growth, scratch);
+// A passive checkpoint leaves the WAL allocated. On quota pressure only,
+// attempt a truncating checkpoint and charge live pages plus any remaining
+// WAL against the admission budget. Never discount physical disk reserves.
+pub async fn available(db: &SqlitePool, growth: u64, scratch: u64, recovery: bool) -> Result<bool> {
+    let mut b = Budget::read()?;
+    if b.fits(growth, scratch) {
+        return Ok(true);
+    }
+    if b.quota == 0 || b.disk < b.reserve.saturating_add(growth) {
+        LAST_PRESSURE.store(now(), Ordering::Relaxed);
+        return Ok(false);
+    }
+    if b.wal > 0 {
+        let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .execute(db)
+            .await;
+    }
+    let (pages, free_pages, size): (i64, i64, i64) = sqlx::query_as(
+        "SELECT page_count,freelist_count,page_size FROM pragma_page_count,pragma_freelist_count,pragma_page_size",
+    )
+    .fetch_one(db)
+    .await?;
+    b = Budget::read()?;
+    b.db = ((pages - free_pages) as u64).saturating_mul(size as u64);
+    if recovery {
+        b.quota = b.quota.saturating_add(MIB);
+    }
+    let fits = b.fits(growth, scratch);
     if !fits {
         LAST_PRESSURE.store(now(), Ordering::Relaxed);
     }
@@ -89,6 +115,10 @@ pub fn expansion(size: u64) -> u64 {
 
 pub async fn report(db: &SqlitePool) -> Result<Value> {
     let b = Budget::read()?;
+    let blocked: bool =
+        query_scalar("SELECT EXISTS(SELECT 1 FROM inbox WHERE state='pending' AND unreadable=1)")
+            .fetch_one(db)
+            .await?;
     let (pending, age, failed): (i64, i64, i64) = sqlx::query_as(
         "SELECT count(*),coalesce(unixepoch()-min(created),0),count(*) FILTER(WHERE failures>1)
          FROM entries WHERE pending IS NOT NULL AND event IS NOT NULL",
@@ -131,7 +161,7 @@ pub async fn report(db: &SqlitePool) -> Result<Value> {
         "pressure": recent || !b.fits(MIB, MIB), "rss":rss, "helper":helper, "codec":codec, "backup":backup,
         "pending":pending, "age":age, "failed":failed, "inbox":inbox, "lost":lost,
         "uncertain":uncertain, "ready":ready, "cleanup":cleanup, "completed_5m":rate,
-        "stalled":age>=900 && rate==0, "engine":env!("CARGO_PKG_VERSION"),
+        "blocked":blocked, "stalled":age>=900 && rate==0, "engine":env!("CARGO_PKG_VERSION"),
         "protocol":crate::protocol::VERSION, "errors":crate::protocol::errors()
     }))
 }

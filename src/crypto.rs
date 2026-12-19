@@ -389,21 +389,30 @@ async fn process_job(
         let load = |n: usize| {
             if let Some(bytes) = &legacy {
                 let chunk = &bytes[n * PART..bytes.len().min((n + 1) * PART)];
-                ensure!(crate::health::available(
+                ensure!(runtime.block_on(crate::health::available(
+                    &db,
                     0,
-                    chunk.len() as u64 * 18 + 65536
-                )?);
+                    chunk.len() as u64 * 18 + 65536,
+                    false
+                ))?);
                 return Ok(Zeroizing::new(chunk.to_vec()));
             }
             let chunk = runtime.block_on(crate::blocks::load(&db, &name, &key, n))?;
-            ensure!(crate::health::available(
+            ensure!(runtime.block_on(crate::health::available(
+                &db,
                 0,
-                chunk.len() as u64 * 18 + 65536
-            )?);
+                chunk.len() as u64 * 18 + 65536,
+                false
+            ))?);
             Ok(chunk)
         };
         encode(&name, &key, count, &hash, profile, load, |n, pgn| {
-            ensure!(crate::health::available(pgn.len() as u64 * 2 + 65536, 0)?);
+            ensure!(runtime.block_on(crate::health::available(
+                &db,
+                pgn.len() as u64 * 2 + 65536,
+                0,
+                false
+            ))?);
             let insert = sqlx::query("INSERT INTO parts(entry,n,pgn) VALUES(?,?,?)")
                 .bind(&name)
                 .bind(n as i64)

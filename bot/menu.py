@@ -308,6 +308,11 @@ async def menu(bot, owner, uid, action="home", message_id=None):
             ("claimed", tr("Команды без подтверждения", "Unconfirmed commands")),
         ]:
             lines.append(f"{label} · {counts.get(state, 0)}")
+        if data.get("blocked"):
+            lines.append(tr(
+                "⚠️ Нечитаемое событие. Проверьте базу и версию бота",
+                "⚠️ Unreadable event. Check database and bot version",
+            ) + f" · #{data['blocked']}")
         if data.get("stalled"):
             created, attempts = data["stalled"]
             lines.append(

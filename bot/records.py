@@ -11,6 +11,7 @@ import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
 
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.types import BufferedInputFile, InputFile
 
 from .i18n import tr
@@ -64,7 +65,7 @@ def eligible(m):
     return bool(m.text or file)
 
 
-def metadata(z, m, threshold):
+def metadata(z, m, threshold, missing=None):
     text = m.text or m.caption or ""
     file = attachment(m)
     meta = dict(
@@ -91,6 +92,8 @@ def metadata(z, m, threshold):
         filename=getattr(file, "file_name", None),
         mime=getattr(file, "mime_type", None),
     )
+    if missing:
+        meta.update(missing_media=missing, filename=None, mime=None)
     body = tr(
         f"# NETSOR · {m.message_id}\n\n- Чат {meta['chat_name']} ({m.chat.id})\n- Автор {meta['name']} ({meta['author']})\n- Время {meta['date']}\n- Версия {meta['edited'] or meta['date']}\n\n{m.md_text if text else ''}\n",
         f"# NETSOR · {m.message_id}\n\n- Chat {meta['chat_name']} ({m.chat.id})\n- Author {meta['name']} ({meta['author']})\n- Time {meta['date']}\n- Version {meta['edited'] or meta['date']}\n\n{m.md_text if text else ''}\n",
@@ -148,19 +151,29 @@ async def capture(bot, owner, m, edited, revision):
     if not (cfg["deletions"] or cfg.get("edits") or cfg["dialog"]):
         return
     file = attachment(m)
+    missing = None
     if file and not cfg["media"]:
-        return
-    if file and file.file_size and file.file_size > 45_000_000:
-        raise ValueError("size")
+        if not cfg["dialog"]:
+            return
+        missing = "disabled"
     with tempfile.TemporaryFile() as buf:
-        with zipfile.ZipFile(buf, "w") as z:
-            if file:
-                with z.open(zipfile.ZipInfo("media"), "w") as out:
+        if file and not missing:
+            try:
+                if file.file_size and file.file_size > 45_000_000:
+                    raise MediaTooLarge("size")
+                with zipfile.ZipFile(buf, "w") as z, z.open("media", "w") as out:
                     sink = LimitedWriter(out)
                     await bot.download(file, destination=sink, seek=False, timeout=180)
                     if file.file_size is not None and sink.size != file.file_size:
                         raise OSError("incomplete Telegram download")
-            metadata(z, m, cfg["markdown_threshold"])
+            except (MediaTooLarge, TelegramBadRequest, TelegramForbiddenError) as error:
+                if not cfg["dialog"]:
+                    raise
+                missing = "oversize" if isinstance(error, MediaTooLarge) else "unavailable"
+                buf.seek(0)
+                buf.truncate()
+        with zipfile.ZipFile(buf, "a" if file and not missing else "w") as z:
+            metadata(z, m, cfg["markdown_threshold"], missing)
         size = buf.tell()
         buf.seek(0)
         await rpc(
@@ -171,15 +184,19 @@ async def capture(bot, owner, m, edited, revision):
             revision=revision,
             edited=edited,
             album=m.media_group_id,
-            media=file is not None,
+            media=file is not None and not missing,
             size=size,
             upload=buf,
             index="\n".join(
-                filter(None, (m.text or m.caption, getattr(file, "file_name", None)))
+                filter(None, (m.text or m.caption, None if missing else getattr(file, "file_name", None)))
             )
             if cfg.get("search")
             else None,
         )
+
+
+class MediaTooLarge(ValueError):
+    pass
 
 
 class LimitedWriter:
@@ -189,7 +206,7 @@ class LimitedWriter:
 
     def write(self, data):
         if self.size + len(data) > 45_000_000:
-            raise ValueError("size")
+            raise MediaTooLarge("size")
         self.size += len(data)
         return self.dest.write(data)
 
@@ -227,6 +244,8 @@ async def send_archive(bot, uid, entry, buf):
             await bot.send_message(
                 uid, meta["text"], protect_content=True, disable_web_page_preview=True
             )
+        if meta.get("missing_media"):
+            await bot.send_message(uid, missing_label(meta), protect_content=True)
         if "media" in z.namelist():
             name = Path(
                 meta["filename"]
@@ -248,8 +267,6 @@ async def send_archive(bot, uid, entry, buf):
                 "video_note": "send_video_note",
             }.get(meta["kind"])
             if sender:
-                from aiogram.exceptions import TelegramBadRequest
-
                 try:
                     await getattr(bot, sender)(
                         uid, ArchivedFile(z, name), protect_content=True
@@ -305,6 +322,10 @@ def board(pgn, entry=""):
     return cairosvg.svg2png(bytestring=svg.encode())
 
 
+def missing_label(item):
+    return tr("Вложение не сохранено", "Attachment not saved") + f" ({item['missing_media']})"
+
+
 def transcript(items, fmt, scope="dialog"):
     previous = {}
     result = []
@@ -328,6 +349,8 @@ def transcript(items, fmt, scope="dialog"):
         if fmt == "json":
             continue
         title = f"{m['edited'] or m['date']} · {m['name']} ({m['author']}) · #{mid}"
+        if m.get("missing_media"):
+            title += " · " + missing_label(m)
         if m["group"]:
             title += f" · Album {m['group']}"
         if fmt == "html":

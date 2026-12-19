@@ -16,7 +16,7 @@ from aiogram.exceptions import (
 )
 from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup
 
-from . import commands, health, inbox
+from . import commands, health, inbox, receipts
 from .i18n import select, tr
 from .ipc import QuotaExceeded, rpc
 from .menu import command, date, group, menu
@@ -237,6 +237,8 @@ async def deliver(bot, owner, name):
     while True:
         try:
             await select(owner)
+            path = receipts.journal(owner)
+            await receipts.recover(rpc, owner, path)
             await cleanup(bot, owner)
             job = await rpc(owner, "next")
             if "id" not in job:
@@ -278,8 +280,8 @@ async def deliver(bot, owner, name):
                 )
                 await asyncio.sleep(5)
                 continue
-            receipt = await rpc(
-                owner, "ack", id=key, n=n, mid=sent.message_id,
+            receipt = await receipts.confirm(
+                rpc, owner, path, "ack", id=key, n=n, mid=int(sent.message_id),
                 chat=chat, attempt=job["attempt"],
             )
             if not receipt["accepted"]:
@@ -290,7 +292,9 @@ async def deliver(bot, owner, name):
                     photo = await bot.send_photo(
                         chat, BufferedInputFile(png, filename="board.png")
                     )
-                    await rpc(owner, "graphic", id=key, chat=chat, mid=photo.message_id)
+                    await receipts.confirm(
+                        rpc, owner, path, "graphic", id=key, chat=chat, mid=int(photo.message_id)
+                    )
                 except Exception:
                     logging.warning("Board unavailable")
             await asyncio.sleep(3.2)

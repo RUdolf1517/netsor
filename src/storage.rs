@@ -62,6 +62,14 @@ pub async fn handle(
         } => (chat, origin, author),
         Deleted { chat, origin, .. } => (chat, origin, chat),
     };
+    // Checkpoint before taking the write lock. Existing revisions still
+    // deduplicate inside the transaction even under storage pressure.
+    let space = if let Save { size, data, .. } = command {
+        let bytes = data.map_or(size, |b| b.len() / 4 * 3 + 28);
+        crate::health::available(db, crate::health::expansion(bytes as u64), 0, false).await?
+    } else {
+        true
+    };
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
     let dialog: bool = query_scalar("SELECT dialog FROM settings")
         .fetch_one(&mut *tx)
@@ -147,7 +155,6 @@ pub async fn handle(
                 (1.., None) if size <= 46 * 1024 * 1024 => vec![0],
                 _ => return Ok(json!({"error":"invalid"})),
             };
-            let pending_size = pending.len();
             let wrapped = seal(master()?, &id, &key[..])?;
             if query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM entries WHERE chat=? AND mid=? AND origin=? AND deleted_at IS NOT NULL)").bind(chat).bind(mid).bind(origin).fetch_one(&mut *tx).await? {
                     return Ok(json!({"added":0}));
@@ -155,8 +162,7 @@ pub async fn handle(
 
             let profile = Profile::configured()?;
             let added=query("INSERT INTO entries(id,chat,mid,author,revision,origin,wrapped,pending,media,dialog,ecc,compressed) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(origin,chat,mid,revision) DO NOTHING").bind(&id).bind(chat).bind(mid).bind(author).bind(revision).bind(origin).bind(wrapped).bind(pending).bind(media).bind(dialog).bind(profile.ecc).bind(profile.compressed).execute(&mut *tx).await?.rows_affected();
-            let growth = crate::health::expansion(size.max(pending_size) as u64);
-            if added > 0 && !crate::health::available(growth, 0)? {
+            if added > 0 && !space {
                 tx.rollback().await?;
                 return Ok(json!({"error":"capacity"}));
             }

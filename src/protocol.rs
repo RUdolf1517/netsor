@@ -53,6 +53,7 @@ pub enum Operation {
     Cleaned,
     InboxPut,
     InboxRead,
+    InboxInvalid,
     InboxClaim,
     InboxDone,
     InboxError,
@@ -190,7 +191,7 @@ pub fn parse(line: &str) -> Result<Option<Request>, &'static str> {
         Grant => &["target", "chat"],
         Dialog | Discover | Timer | Consent | Source | Destination | Label => &["chat"],
         Ack => &["n", "mid"],
-        InboxClaim | InboxDone | InboxError | InboxRetryDeletion => &["seq"],
+        InboxInvalid | InboxClaim | InboxDone | InboxError | InboxRetryDeletion => &["seq"],
         InboxPut => &["update_id"],
         _ => &[],
     };

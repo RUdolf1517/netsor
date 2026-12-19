@@ -35,6 +35,41 @@ def outgoing(update, owner):
     )
 
 
+def urgent(update, owner):
+    m = update.message
+    if not (
+        m
+        and m.chat.type == "private"
+        and m.from_user
+        and not m.sender_chat
+        and m.from_user.id == m.chat.id
+    ):
+        return False
+    cmd = (m.text or "").partition(" ")[0].partition("@")[0]
+    return cmd == "/stop" or (
+        m.chat.id == owner
+        and cmd
+        in {
+            "/health",
+            "/server",
+            "/inbox",
+            "/queue",
+            "/diagnostics",
+        }
+    )
+
+
+async def enqueue(owner, update):
+    await rpc(
+        owner,
+        "inbox_put",
+        update_id=update.update_id,
+        payload=update.model_dump_json(
+            exclude_unset=True, exclude_none=True, by_alias=True
+        ),
+    )
+
+
 async def receive(bot, owner, allowed, wake, transitions=None):
     async with asyncio.timeout(360) as watchdog:
         await receive_loop(bot, owner, allowed, wake, watchdog, transitions)
@@ -51,7 +86,7 @@ async def receive_loop(bot, owner, allowed, wake, watchdog, transitions=None):
             )
             if not updates:
                 watchdog.reschedule(asyncio.get_running_loop().time() + 360)
-            for update in updates:
+            for position, update in enumerate(updates):
                 # Register before inbox_put can wake a concurrent consumer.
                 # Confirmation tokens are process-local and expire on restart.
                 callback = update.callback_query
@@ -69,16 +104,15 @@ async def receive_loop(bot, owner, allowed, wake, watchdog, transitions=None):
                     offset = update.update_id + 1
                     watchdog.reschedule(asyncio.get_running_loop().time() + 360)
                     continue
-                await rpc(
-                    owner,
-                    "inbox_put",
-                    update_id=update.update_id,
-                    # Omitted Telegram fields can have aiogram Default sentinels
-                    # (notably link previews). Persist only the received fields.
-                    payload=update.model_dump_json(
-                        exclude_unset=True, exclude_none=True, by_alias=True
-                    ),
-                )
+                try:
+                    await enqueue(owner, update)
+                except StoragePressure:
+                    # Keep the Telegram offset at the first uncommitted event.
+                    # Only admit restrictive withdrawals and diagnostics ahead.
+                    for later in updates[position + 1 :]:
+                        if urgent(later, owner):
+                            await enqueue(owner, later)
+                    raise
                 offset = update.update_id + 1
                 wake.set()
                 watchdog.reschedule(asyncio.get_running_loop().time() + 360)
@@ -155,19 +189,62 @@ async def dispatch_work(bot, owner, handle, work):
     await rpc(owner, "inbox_done", seq=seq)
 
 
+async def read_work(owner, offset=0, priority=False):
+    batch = await rpc(owner, "inbox_read", seq=offset, priority=priority)
+    result = []
+    for seq, payload in batch["events"]:
+        try:
+            work = Work(seq, payload)
+            if not any(
+                (
+                    work.business_connection,
+                    work.business_message,
+                    work.edited_business_message,
+                    work.deleted_business_messages,
+                    work.message,
+                    work.edited_message,
+                    work.callback_query,
+                )
+            ):
+                raise ValueError
+            if priority and not urgent(work.original, owner):
+                raise ValueError
+        except ValueError:
+            await rpc(owner, "inbox_invalid", seq=seq)
+            if not priority:
+                break
+            continue
+        result.append(work)
+    return result
+
+
+async def diagnostics(bot, owner, handle):
+    # Independent of the media semaphore, scheduler barriers and read window.
+    while True:
+        try:
+            batch = await read_work(owner, priority=True)
+            for work in batch:
+                await dispatch_work(bot, owner, handle, work)
+            if not batch:
+                await asyncio.sleep(1)
+        except Exception:
+            logging.warning("Priority inbox unavailable")
+            await asyncio.sleep(2)
+
+
 async def run(bot, owner, allowed, handle, has_media):
     wake = asyncio.Event()
     transitions = set()
 
     async def fetch(offset, timeout):
         wake.clear()
-        rows = (await rpc(owner, "inbox_read", seq=offset or 0))["events"]
+        rows = await read_work(owner, offset or 0)
         if not rows:
             try:
                 await asyncio.wait_for(wake.wait(), timeout or 0.1)
             except TimeoutError:
                 pass
-        return [Work(seq, payload) for seq, payload in rows]
+        return rows
 
     async def dispatch(work):
         await dispatch_work(bot, owner, handle, work)
@@ -175,4 +252,5 @@ async def run(bot, owner, allowed, handle, has_media):
 
     async with asyncio.TaskGroup() as group:
         group.create_task(receive(bot, owner, allowed, wake, transitions))
+        group.create_task(diagnostics(bot, owner, handle))
         group.create_task(consume(fetch, dispatch, TelegramRetryAfter, has_media))

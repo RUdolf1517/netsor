@@ -61,6 +61,10 @@ Default capture ignores outgoing messages. Each eligible incoming message occupi
 
 This single-owner installation has one destination. Without a destination each ordinary private chat has 50 MiB for encrypted payloads and wrapped keys, including temporary data. Administrators are exempt. Setting a destination removes this limit installation-wide. Local copies remain necessary for recovery. SQLite indexes, reusable pages, WAL, snapshots and working memory are outside this quota. New records over quota are rejected. If encrypted data exceeds quota, the encrypted original stays queued for hourly retry until space becomes available or retention expires.
 
+In full dialogs an eligible attachment that exceeds 45,000,000 bytes, is disabled by settings or is permanently unavailable from Telegram leaves its caption and an explicit missing-media marker. JSON uses `missing_media` with `oversize`, `disabled` or `unavailable`. Protected, disappearing and unauthorized messages remain excluded. Transient network errors remain queued. This change cannot reconstruct messages already lost.
+
+Private `/stop` takes effect when the engine commits the update. The owner can use private `/inbox`, `/queue`, `/health`, `/diagnostics` and `/server` while a download is stalled. Settings, group controls and callbacks retain queue order.
+
 The poller retries unexpected handler errors up to five times before skipping the event. The receiver retains the Telegram offset until encrypted inbox storage succeeds. A six-minute progress timeout lets Docker or systemd restart the poller. This cannot recover updates that have expired on Telegram.
 
 ## Find and organize archived messages
