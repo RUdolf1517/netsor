@@ -47,6 +47,8 @@ def render(page, data):
             lines.append(tr("⚠️ Проверьте очередь кодека", "⚠️ Check the codec queue"))
         return "\n".join(lines)
     codec = "OK" if data["codec"] else tr("недоступен", "unavailable")
+    if data.get("helper") is False:
+        codec = tr("проверьте установку netsor-v2", "check netsor-v2 installation")
     return "\n".join([
         f"NETSOR · {data['engine']}",
         f"RPC · v{data['protocol']}",

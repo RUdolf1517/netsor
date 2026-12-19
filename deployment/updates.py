@@ -138,10 +138,8 @@ def stage():
                 re.M,
             )[1]
             release = f"{version}-{rev[:12]}-{run}"
-            subprocess.run(
-                ["docker", "tag", "netsor:ci-" + rev, "netsor:" + release], check=True
-            )
-            command = ["bash", "scripts/install.sh", mode, "stage", release]
+            # Tag under the installer's maintenance lock after checking the active release.
+            command = ["bash", "scripts/install.sh", mode, "stage", release, rev]
         else:
             env.update(NETSOR_ARCHIVE_REVISION=rev, CARGO_BUILD_JOBS="1")
             for script in (repo / "scripts").glob("*.sh"):

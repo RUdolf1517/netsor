@@ -23,7 +23,13 @@ class Resilience(unittest.IsolatedAsyncioTestCase):
         # This test double only simulates the CLI lifecycle and failure windows.
         codec.write_text("""#!/bin/sh
 set -eu
-if [ "$1" = --version ]; then echo 'experimental v2'; exit; fi
+if [ "$1" = --version ]; then
+    case "$0" in
+        */netsor-v2) echo 'netsor-v2 1' ;;
+        *) echo 'experimental v2' ;;
+    esac
+    exit
+fi
 root=$(dirname "$0")
 touch "$root/$1.started"
 while [ -f "$root/$1.wait" ]; do sleep 0.02; done
@@ -735,3 +741,68 @@ esac
             await rpc(1, "inbox_put", update_id=uid, payload="duplicate")
         self.assertFalse((await rpc(1, "inbox_claim", seq=first[0]))["claimed"])
         self.assertEqual((await rpc(1, "inbox_read"))["events"], [second])
+
+    async def test_erased_successor_never_relabels_prior_edits(self):
+        for mid, count in [(1, 2), (2, 3), (3, 2)]:
+            for n in range(count):
+                record = await rpc(
+                    1, "save", **dict(self.src, mid=mid, revision=10+n),
+                    edited=n > 0, data=self.data,
+                )
+            if mid != 3:
+                await rpc(1, "erase", id=record["id"])
+            await rpc(1, "deleted", origin="fake", chat=2, mid=mid)
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(
+                db.execute("SELECT mid,revision FROM entries WHERE event='deleted'").fetchall(),
+                [(3, 11)],
+            )
+            self.assertEqual(db.execute("SELECT sum(superseded) FROM entries").fetchone(), (4,))
+
+    async def test_dialog_receipt_survives_midnight_deletion(self):
+        import io
+        import time
+
+        from bot.ipc import settings
+
+        await settings(1, ("dialog", 1))
+        key = (await rpc(1, "save", **self.src, data=self.data))["id"]
+        midnight = int(time.time()) // 86400 * 86400
+        with sqlite3.connect(self.db) as db:
+            db.execute("UPDATE entries SET received_at=?,created=?", (midnight-1, midnight-1))
+        await rpc(1, "deleted", origin="fake", chat=2, mid=1)
+        for start, expected in [(midnight-86400, key), (midnight, None)]:
+            row = await rpc(1, "dialog", chat=2, start=start, end=start+86400, download=io.BytesIO())
+            self.assertEqual(row.get("id"), expected)
+
+    async def test_missing_publication_helper(self):
+        await rpc(1, "save", **self.src, data=self.data)
+        await rpc(1, "deleted", origin="fake", chat=2, mid=1)
+        await self.ready()
+        helper = self.root / "netsor-v2"
+        helper.unlink()
+        for missing in (True, False):
+            if not missing:
+                helper.write_text("not executable")
+            self.assertFalse((await rpc(1, "metrics"))["codec"])
+            self.assertTrue((await rpc(1, "alarm"))["attention"])
+            for _ in range(3):
+                self.assertNotIn("id", await rpc(1, "next"))
+        await self.stop()
+        for compact in ("0", "1"):
+            for missing in (False, True):
+                if missing:
+                    helper.unlink()
+                else:
+                    helper.write_text("not executable")
+                proc = await asyncio.create_subprocess_exec(
+                    "target/debug/netsor-engine", env=dict(os.environ, NETSOR_COMPACT=compact),
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                _, error = await asyncio.wait_for(proc.communicate(), 5)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn(b"netsor-v2", error)
+        helper.symlink_to(self.root / "synthetic-codec")
+        await self.boot()
+        self.assertTrue((await rpc(1, "metrics"))["codec"])
+        self.assertIn("id", await rpc(1, "next"))

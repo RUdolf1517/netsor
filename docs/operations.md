@@ -18,6 +18,10 @@ Review the release ID under **Settings → Server**. Select **Install** and conf
 
 The host accepts only a restart or the exact staged release ID. A systemd path unit watches for requests. The bot cannot pass a Git URL, choose a shell command or reboot the machine. Host scripts and service units remain root-managed. Review changes to these files separately when upgrading between deployment layouts.
 
+Existing installations need the updated host tools for activation recovery and locked Docker tagging. From the reviewed checkout, run `sudo install -m755 scripts/netsorctl /usr/local/sbin/netsorctl` and `sudo install -m755 deployment/updates.py /usr/local/sbin/netsor-stage`. After an interrupted activation, run `sudo netsorctl status` before staging again. The controller checks the active link and readiness marker under the maintenance lock. If the running release cannot be identified, inspect the service logs before continuing.
+
+Rebuild and deploy the matching `netsor-v2` alongside Shachofen, including with `NETSOR_COMPACT=0`. Startup checks its version. If the helper disappears, delivery pauses until it is available again.
+
 ## Terminal controls
 
 ```bash

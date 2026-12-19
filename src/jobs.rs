@@ -43,6 +43,9 @@ pub async fn handle(db: &SqlitePool, command: Command<'_>) -> Result<Value> {
     use Command::*;
     match command {
         Next => {
+            if !crate::crypto::helper_ready() {
+                return Ok(json!({"ok":true}));
+            }
             let row:Option<(String,i64,i64,Vec<u8>,i64,bool)>=query_as("SELECT entry,n,destination,pgn,created,graphics FROM parts p JOIN live_entries e ON p.entry=e.id CROSS JOIN config CROSS JOIN settings WHERE state=0 AND p.render_due<=unixepoch() AND e.pending IS NULL  AND event IS NOT NULL AND destination IS NOT NULL ORDER BY p.rowid LIMIT 1").fetch_optional(db).await?;
             if let Some((id, n, dest, bytes, created, graphics)) = row {
                 // Rendering is isolated and may take seconds. Recheck the
@@ -50,6 +53,9 @@ pub async fn handle(db: &SqlitePool, command: Command<'_>) -> Result<Value> {
                 let Ok(Ok(bytes)) =
                     tokio::task::spawn_blocking(move || crate::crypto::render(bytes)).await
                 else {
+                    if !crate::crypto::helper_ready() {
+                        return Ok(json!({"ok":true}));
+                    }
                     query(
                         "UPDATE parts SET state=CASE WHEN render_failures>=2 THEN 3 ELSE 0 END,
                            render_due=unixepoch()+CASE WHEN render_failures=0 THEN 10 ELSE 60 END,

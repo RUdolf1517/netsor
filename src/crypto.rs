@@ -71,6 +71,14 @@ pub async fn init(pool: &SqlitePool, owner: u64) -> Result<()> {
                 .windows(15)
                 .any(|s| s == b"experimental v2")
     );
+    ensure!(
+        helper_ready()
+            && Command::new(helper()?)
+                .arg("--version")
+                .output()
+                .is_ok_and(|out| out.status.success() && out.stdout == b"netsor-v2 1\n"),
+        "netsor-v2 missing, incompatible or not executable beside shachofen"
+    );
     let verifier = seal(&key, &owner.to_string(), b"NETSOR")?;
     sqlx::query("UPDATE config SET verifier=?,owner=? WHERE verifier IS NULL")
         .bind(verifier)
@@ -127,8 +135,13 @@ fn helper() -> Result<std::path::PathBuf> {
     Ok(std::path::PathBuf::from(env::var("NETSOR_SHACHOFEN_BIN")?).with_file_name("netsor-v2"))
 }
 
+pub fn helper_ready() -> bool {
+    use rustix::fs::{Access, access};
+    helper().is_ok_and(|path| path.is_file() && access(path, Access::EXEC_OK).is_ok())
+}
+
 pub fn compact() -> bool {
-    helper().is_ok_and(|path| path.is_file()) && env::var("NETSOR_COMPACT").as_deref() != Ok("0")
+    env::var("NETSOR_COMPACT").as_deref() != Ok("0")
 }
 
 pub fn render(data: Vec<u8>) -> Result<Vec<u8>> {
@@ -431,6 +444,10 @@ async fn process_job(
 }
 pub async fn worker(pool: SqlitePool) {
     loop {
+        if !helper_ready() {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            continue;
+        }
         match step(&pool).await {
             Ok(true) => continue,
             Err(_) => eprintln!("Archive job failed; retry scheduled"),
