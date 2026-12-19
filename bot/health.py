@@ -43,6 +43,8 @@ def render(page, data):
             tr("Проверить доставку", "Check delivery") + f" · {data['uncertain']}",
             tr("На удаление", "Awaiting deletion") + f" · {data['cleanup']}",
         ]
+        if data.get("blocked"):
+            lines.append(tr("⚠️ Сбой чтения. Откройте /inbox", "⚠️ Unreadable update. Open /inbox"))
         if data["stalled"]:
             lines.append(tr("⚠️ Проверьте очередь кодека", "⚠️ Check the codec queue"))
         return "\n".join(lines)

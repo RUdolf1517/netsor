@@ -193,7 +193,7 @@ These are admission checks. Concurrent filesystem writes and SQLite overhead
 can exceed an estimate. Use a filesystem quota for a hard limit. New archives
 reserve an estimated 36 times the input plus 1 MiB for expansion and WAL
 overlap. The encoder checks scratch and each actual part separately.
-Administrative updates, acknowledgements and cleanup remain possible.
+On quota pressure the engine attempts a truncating WAL checkpoint and counts live pages plus any remaining WAL. Physical free-space checks still apply. Small private owner commands, owner callbacks and private withdrawals (up to 16 KiB each) can use up to 1 MiB of additional admission budget for recovery. A full filesystem, an exhausted recovery allowance or an earlier uncommitted Telegram batch can still require host intervention.
 Budget for both the next snapshot and all existing retained copies.
 The optional timestamp records the last verified backup created by the CLI.
 For Docker, mount the timestamp location into both environments.
@@ -204,6 +204,12 @@ restart after changing environment variables. Pending inbox events remain
 stored. Telegram retains unacknowledged updates only for a limited time.
 Archive retention still applies. The pressure flag lasts 90 seconds after
 a rejected request. Inspect disk, WAL and scratch usage before retrying.
+
+## Recovering an interrupted inbox or delivery
+
+An unreadable update remains encrypted and pending. The owner can inspect its sequence with `/inbox`. Earlier readable events can complete. Later archive events wait because the damaged item may change consent or connection state. For a schema mismatch deploy a compatible bot and restart. For damaged storage stop processing, preserve the current database with its WAL, and recover the original pending payload from a verified copy with the same sequence, update ID and key generation. Keep the current claim and withdrawal records. Never skip the row or reset claimed commands. If no verified copy exists keep intake paused for manual reconciliation. The reader retries automatically after repair.
+
+The delivery worker records one outstanding Telegram receipt in a private file under `/var/lib/netsor-control/inbox/receipts` on managed hosts or `NETSOR_RUNTIME_DIR/receipts` otherwise. Keep this directory across bot restarts. A volatile runtime directory does not survive a host reboot. The journal stores identifiers only and is removed after acknowledgment. A crash between Telegram accepting the send and local persistence can still require manual inspection.
 
 ## Automatic staging
 

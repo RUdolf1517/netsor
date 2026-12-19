@@ -1,4 +1,6 @@
 import asyncio
+import os
+import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -31,6 +33,8 @@ def outgoing(uid, edited=False):
 
 class DeliveryOrder(unittest.IsolatedAsyncioTestCase):
     async def test_timeout_does_not_block_next_document(self):
+        runtime = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, NETSOR_RUNTIME_DIR=runtime, NETSOR_MANAGED="0"))
         method = DeleteMessage(chat_id=-1, message_id=1)
         for error in (
             TimeoutError(),

@@ -806,3 +806,82 @@ esac
         await self.boot()
         self.assertTrue((await rpc(1, "metrics"))["codec"])
         self.assertIn("id", await rpc(1, "next"))
+
+    @staticmethod
+    def private_command(uid, actor, text):
+        return json.dumps({
+            "update_id": uid,
+            "message": {
+                "message_id": uid, "date": 1740000000, "text": text,
+                "chat": {"type": "private", "id": actor},
+                "from": {"id": actor, "first_name": "A", "is_bot": False},
+            },
+        })
+
+    async def test_unreadable_row_keeps_prefix_and_blocks_unknown_barrier(self):
+        for uid in range(1, 4):
+            await rpc(1, "inbox_put", update_id=uid, payload=self.private_command(uid, 1, "/help"))
+        with sqlite3.connect(self.db) as db:
+            seq, original = db.execute("SELECT seq,payload FROM inbox WHERE uid=2").fetchone()
+            db.execute("UPDATE inbox SET payload=x'11' WHERE uid=2")
+        result = await rpc(1, "inbox_read")
+        self.assertEqual(result["blocked"], seq)
+        self.assertEqual(len(result["events"]), 1)
+        claimed = result["events"][0][0]
+        self.assertTrue((await rpc(1, "inbox_claim", seq=claimed))["claimed"])
+        await self.stop()
+        await self.boot()
+        self.assertEqual((await rpc(1, "inbox_status"))["blocked"], seq)
+        self.assertFalse((await rpc(1, "inbox_read"))["events"])
+        with sqlite3.connect(self.db) as db:
+            db.execute("UPDATE inbox SET payload=? WHERE uid=2", (original,))
+        self.assertEqual(len((await rpc(1, "inbox_read"))["events"]), 2)
+        await rpc(1, "inbox_done", seq=seq)
+        self.assertIsNone((await rpc(1, "inbox_status"))["blocked"])
+        self.assertFalse((await rpc(1, "inbox_claim", seq=claimed))["claimed"])
+
+    async def test_priority_beyond_window_and_claim_restart(self):
+        from unittest.mock import AsyncMock
+
+        from bot import inbox
+
+        for uid in range(1, 18):
+            await rpc(1, "inbox_put", update_id=uid, payload=self.private_command(uid, 1, "/help"))
+        for uid, actor, text in [(18,1,"/inbox"), (19,2,"/stop"), (20,1,"/health"), (21,1,"/server")]:
+            await rpc(1, "inbox_put", update_id=uid, payload=self.private_command(uid, actor, text))
+        self.assertFalse((await rpc(1, "check", chat=2, author=2, origin="fake"))["allowed"])
+        regular = await inbox.read_work(1)
+        self.assertEqual(len(regular), 8)
+        urgent = await inbox.read_work(1, priority=True)
+        self.assertEqual([w.original.update_id for w in urgent], [18,19,20,21])
+        await rpc(1, "inbox_claim", seq=urgent[0].update_id)
+        await self.stop()
+        await self.boot()
+        handle = AsyncMock()
+        for work in await inbox.read_work(1, priority=True):
+            await inbox.dispatch_work(None, 1, handle, work)
+        self.assertEqual([c.args[2].update_id for c in handle.await_args_list], [19,20,21])
+        self.assertEqual(len(await inbox.read_work(1)), 8)
+
+    async def test_quota_freelist_wal_and_recovery(self):
+        await self.stop()
+        os.environ["NETSOR_QUOTA_MIB"] = "3"
+        await self.boot()
+        with sqlite3.connect(self.db) as db:
+            db.execute("CREATE TABLE filler(x BLOB)")
+            db.execute("INSERT INTO filler VALUES(zeroblob(3100000))")
+        with self.assertRaises(StoragePressure):
+            await rpc(1, "inbox_put", update_id=1, payload="normal")
+        for uid, actor, text in [(2,1,"/inbox"), (3,2,"/stop"), (4,1,"/erase_mine")]:
+            await rpc(1, "inbox_put", update_id=uid, payload=self.private_command(uid, actor, text))
+        self.assertFalse((await rpc(1, "check", chat=2, author=2, origin="fake"))["allowed"])
+        with sqlite3.connect(self.db) as db:
+            db.execute("INSERT INTO filler VALUES(zeroblob(1100000))")
+        await rpc(1, "inbox_put", update_id=2, payload="duplicate")
+        with self.assertRaises(StoragePressure):
+            await rpc(1, "inbox_put", update_id=5, payload=self.private_command(5,1,"/health"))
+        with sqlite3.connect(self.db) as db:
+            db.execute("DELETE FROM filler")
+        await rpc(1, "inbox_put", update_id=1, payload="normal")
+        self.assertGreater(self.db.stat().st_size, 3 * 1024**2)
+        self.assertEqual(len((await rpc(1, "inbox_read"))["events"]), 4)
