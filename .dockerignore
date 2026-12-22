@@ -3,6 +3,7 @@
 !Cargo.lock
 !requirements.txt
 !src/*.rs
+!src/dialog_stats.sql
 !migrations/*.sql
 !bot/*.py
 !target/codec-src.tar
