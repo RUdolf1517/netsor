@@ -8,7 +8,9 @@ NETSOR создаёт архив сообщений Telegram Business на се�
 
 ## 1. Кто управляет архивом
 
-Владелец подключённого аккаунта выбирает доступные боту чаты, сервер, режим записи, получателей и сроки хранения. Перед включением архива он подтверждает, что уведомил участников и получил их согласие. Это касается и будущих собеседников. По умолчанию новые доступные личные чаты могут подключаться автоматически. Бот сам не рассылает уведомления и не проверяет согласие каждого участника. Владелец может включить ручное подключение новых чатов.
+**За обработку данных отвечает администратор конкретного экземпляра NETSOR.** Он определяет, для чего ведётся архив, и отвечает за уведомление собеседников, получение согласия и обработку обращений. Бот не требует отдельного подтверждения от каждого собеседника.
+
+Владелец подключённого аккаунта выбирает доступные боту чаты, сервер, режим записи, получателей и сроки хранения. Перед включением архива он подтверждает, что уведомил участников и получил их согласие. Это касается и будущих собеседников. По умолчанию новые доступные личные чаты могут подключаться автоматически. Бот сам не рассылает уведомления. Владелец может включить ручное подключение новых чатов.
 
 ## 2. Что получает бот и зачем
 
@@ -30,7 +32,9 @@ NETSOR создаёт архив сообщений Telegram Business на се�
 
 ## 4. Где находятся данные и кто имеет доступ
 
-Содержимое хранится в зашифрованном виде на сервере. В базе остаются доступные для чтения служебные поля, включая ID, время, права и состояние обработки. Оператор сервера и процессы с доступом к ключам входят в круг доверенных лиц. Экспериментальная схема архива не прошла подтверждённый независимый аудит. См. [модель безопасности](SECURITY.md).
+**Доступ разработчика.** Стандартная установка не передаёт разработчику архив, ключи или телеметрию об использовании бота. У разработчика нет встроенного доступа к чужим установкам. Проект не собирает переписку для аналитики, рекламы или обучения ИИ.
+
+Содержимое архива хранится на сервере в зашифрованном виде. При получении и восстановлении сообщений бот обрабатывает их в открытом виде. В базе остаются доступные для чтения служебные поля, включая ID, время, права и состояние обработки. Оператор сервера и процессы с доступом к ключам входят в круг доверенных лиц. Экспериментальная схема архива не прошла подтверждённый независимый аудит. См. [модель безопасности](SECURITY.md).
 
 Владелец и пользователи, которым он предоставил доступ к конкретному чату, могут читать его архив. Участники архивной группы видят зашифрованные файлы PGN, их размеры, время, ID записи и возможную шахматную диаграмму. Восстановленные сообщения и выгрузки передаются через Telegram в открытом для получателя виде. Действует также [политика Telegram](https://telegram.org/privacy).
 
@@ -50,7 +54,9 @@ NETSOR создаёт архив сообщений Telegram Business на се�
 
 Удаление своих сообщений охватывает записи вашего авторства в активном архиве, полных диалогах и буфере, а также ваши метки и избранное. Для удаления одной своей записи откройте её в **/archive**. Удаление не прекращает будущий сбор. Оно не стирает чужие сообщения с цитатами, служебный журнал, очередь, резервные копии или уже выданные файлы. Удаление публикаций в архивной группе может задержаться или оказаться недоступным.
 
-Чтобы уточнить настройки, запросить доступ, исправление или удаление оставшихся данных, свяжитесь лично с владельцем подключённого аккаунта Telegram Business. Укажите бота и примерную дату. Не публикуйте переписку, PIN или ключи в GitHub. Об уязвимости проекта можно сообщить на [rudolfzinovev@protonmail.com](mailto:rudolfzinovev@protonmail.com).
+По всем вопросам конфиденциальности и безопасности пишите на [rudolfzinovev@protonmail.com](mailto:rudolfzinovev@protonmail.com). Разработчик получит только те сведения, которые вы сами предоставите в обращении, и данные отправителя письма. Укажите имя бота и примерную дату. Не присылайте переписку, PIN, токены или ключи.
+
+Запросы о доступе, исправлении или удалении данных на конкретном сервере выполняет администратор этой установки. Связаться с ним можно через владельца подключённого аккаунта Telegram Business. Разработчик не может открыть или изменить чужой архив по запросу на почту.
 
 Актуальная редакция опубликована в основной ветке проекта. Перед изменением режима сбора владельцу следует сообщить участникам о новых условиях.
 
@@ -63,6 +69,8 @@ NETSOR is an experimental, self-hosted Telegram Business archive. Use synthetic 
 **Stop collection** in a private chat with the connected bot using **/privacy → Stop collection** or **/stop**. Wait for confirmation. **Erase your messages** separately using **/privacy → Erase my messages** and confirm.
 
 ### 1. Responsibility
+
+**The administrator of each NETSOR installation is responsible for data processing.** This includes deciding why to archive messages, notifying participants, obtaining consent and handling requests. The bot does not require each participant to confirm consent in the bot.
 
 The connected account owner selects chats, storage, recording modes, readers and retention. On activation the owner confirms notice and consent for current and future contacts. New eligible private chats can be included automatically unless manual approval is enabled. The bot does not send notices or independently verify each participant’s consent.
 
@@ -82,7 +90,9 @@ Incoming messages are buffered encrypted for up to 24 hours after receipt or the
 
 ### 4. Storage and access
 
-Content is encrypted on the server. Metadata including IDs, times, permissions and processing state can be readable in the database. The server operator and processes with key access are trusted. The experimental archive format has no confirmed independent audit. See the [security model](SECURITY.md).
+**Developer access.** The standard installation sends no archive, keys or usage telemetry to the developer. The developer has no built-in access to other installations. The project does not collect conversations for analytics, advertising or AI training.
+
+Archive content is encrypted on the server. The bot processes plaintext when receiving and restoring messages. Metadata including IDs, times, permissions and processing state can be readable in the database. The server operator and processes with key access are trusted. The experimental archive format has no confirmed independent audit. See the [security model](SECURITY.md).
 
 The owner and authorized readers can decrypt records for the relevant chat. Archive group members see encrypted PGN files, sizes, times, record IDs and optional chess diagrams. Restorations and exports pass through Telegram in readable form. See [Telegram’s policy](https://telegram.org/privacy). The owner chooses hosting and any remote backup provider. Opening this document visits GitHub. The in-bot controls work without visiting GitHub.
 
@@ -96,6 +106,8 @@ Preferences, grants and withdrawals have separate lifetimes. The chat ID and wit
 
 Withdrawal applies once processed. Private **/stop** has priority during backlogs and works without a PIN. Withdrawal leaves earlier records intact. Erasure removes messages you authored from the active archive, dialogs and buffer along with your tags and favorites. Select an individual record in **/archive** to erase just that entry. Erasure alone allows future collection. Other people’s quotes, audit records, queued events, backups and delivered files can remain. Telegram group cleanup may be delayed or unavailable.
 
-Contact the connected Telegram Business account owner privately about settings, access, corrections or remaining copies. Identify the bot and approximate date. Keep messages, PINs and keys out of GitHub. Report software vulnerabilities privately to [rudolfzinovev@protonmail.com](mailto:rudolfzinovev@protonmail.com).
+For all privacy and security questions, email [rudolfzinovev@protonmail.com](mailto:rudolfzinovev@protonmail.com). The developer receives the details you provide and email sender information. Identify the bot and approximate date. Do not send conversations, PINs, tokens or keys.
+
+The installation administrator handles requests to access, correct or erase data on that server. Reach them through the connected Telegram Business account owner. The developer cannot open or change another installation’s archive in response to an email.
 
 The main branch carries the current policy. Owners should notify participants before changing collection practices.

@@ -225,15 +225,19 @@ async def menu(bot, owner, uid, action="home", message_id=None):
         return await show(
             tr(
                 "🔒 Политика конфиденциальности NETSOR\n\n"
-                "1. В подключённых чатах Telegram Business бот получает сообщения, вложения, имена и ID. Владелец отвечает за уведомление и согласие.\n\n"
+                "1. В подключённых чатах Telegram Business бот получает сообщения, вложения, имена и ID. За обработку данных, уведомление и согласие отвечает администратор этой установки. Бот не запрашивает подтверждение у каждого собеседника.\n\n"
                 "2. Входящие по умолчанию остаются в зашифрованном буфере до 24 часов после получения или правки. Изменения и удаления могут попасть в архив. Полные диалоги включают обе стороны.\n\n"
                 "3. Срок архива задаёт владелец, по умолчанию 30 дней. Владелец и читатели с доступом к чату могут расшифровать записи. Выгрузки проходят через Telegram.\n\n"
-                "4. Кнопка отказа или /stop останавливает новый сбор для вашего чата. Удаление своих сообщений требует отдельного подтверждения. Резервные копии и выгрузки могут сохраниться.",
+                "4. Кнопка отказа или /stop останавливает новый сбор для вашего чата. Удаление своих сообщений требует отдельного подтверждения. Резервные копии и выгрузки могут сохраниться.\n\n"
+                "5. Бот не передаёт разработчику архив, ключи или телеметрию. Встроенного доступа к вашему архиву у разработчика нет.\n\n"
+                "По вопросам конфиденциальности пишите на rudolfzinovev@protonmail.com. Запросы по конкретному архиву выполняет администратор установки.",
                 "🔒 NETSOR privacy policy\n\n"
-                "1. In connected Telegram Business chats the bot receives messages, attachments, names and IDs. The owner handles notice and consent.\n\n"
+                "1. In connected Telegram Business chats the bot receives messages, attachments, names and IDs. The installation administrator is responsible for data processing, notice and consent. The bot does not ask each contact for confirmation.\n\n"
                 "2. Incoming messages are buffered encrypted for up to 24 hours after receipt or an edit by default. Edits and deletions may be archived. Full dialogs include both sides.\n\n"
                 "3. The owner sets retention, initially 30 days. The owner and authorized chat readers can decrypt records. Exports pass through Telegram.\n\n"
-                "4. Tap Stop collection or send /stop to stop new collection for your chat. Erasing your messages requires separate confirmation. Backups and exports may remain.",
+                "4. Tap Stop collection or send /stop to stop new collection for your chat. Erasing your messages requires separate confirmation. Backups and exports may remain.\n\n"
+                "5. The bot sends no archive, keys or telemetry to the developer. The developer has no built-in access to your archive.\n\n"
+                "For privacy questions email rudolfzinovev@protonmail.com. The installation administrator handles requests about a specific archive.",
             ),
             [
                 [
