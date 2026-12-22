@@ -56,6 +56,7 @@ def consume(uid, token):
 
 
 def cancel(uid):
+    _prompts.pop(uid, None)
     form = _entries.pop(uid, None)
     if form:
         form.digits = form.first = ""
@@ -151,3 +152,18 @@ async def keypad(uid, op, args, show):
         rows,
         None,
     )
+
+
+_prompts = {}
+
+
+def prompt(uid, action):
+    item = (action, monotonic() + 120)
+    _prompts[uid] = item
+    _expire(_prompts, uid, item)
+
+
+def take_prompt(uid):
+    item = _prompts.pop(uid, None)
+    if item and item[1] >= monotonic():
+        return item[0]

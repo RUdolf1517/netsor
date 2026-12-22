@@ -13,7 +13,7 @@ Your archive group receives encrypted chess games in PGN files.
 [![Rust](https://img.shields.io/badge/Rust-1.88%2B-9B462C?logo=rust&logoColor=white)](docs/development.md)
 [![Docker](https://img.shields.io/badge/Docker-Compose-1769AA?logo=docker&logoColor=white)](docs/install.md#docker)
 
-[Quick start](#quick-start) · [Connect Telegram](#connect-telegram) · [Updates](#updates) · [Bot commands](docs/bot.md)
+[Quick start](#quick-start) · [Connect Telegram](#connect-telegram) · [Updates](#updates) · [Bot commands](docs/bot.md) · [Privacy / Конфиденциальность](PRIVACY.md)
 
 </div>
 
@@ -54,7 +54,7 @@ Both commands run code from `main` and use elevated privileges for deployment. [
 | 📦 **Archive** | Find deleted and edited incoming messages by date, chat or ID. Restore Markdown and media privately. |
 | 🔐 **Security** | Grant or revoke decryption access per chat. Authors can delete their own records. |
 | ⚙️ **Settings** | Set retention, Markdown threshold and optional chess diagrams. |
-| 🌐 **Language** | Switch between English and Russian with `/language`. |
+| 🌐 **Language** | Switch between English and Russian on the home screen. |
 
 By default NETSOR ignores outgoing messages and keeps incoming messages in an encrypted 24-hour buffer. An edit preserves the available original and the new revision. A deletion preserves the latest received version. Toggle each event separately in Settings. Telegram does not identify who pressed Delete.
 
@@ -62,7 +62,7 @@ Enable **Full dialogs → Enable full dialogs** to retain both sides from then o
 
 Only messages received before deletion can be recovered. Telegram does not provide a general deletion feed for ordinary groups. View-once and self-destructing content are excluded.
 
-**Find a message** with `/search`, add private tags or star important records. Enable text indexing in Settings for new records. Use `/dialogs` to export full conversations as Markdown, JSON or HTML. See the [bot guide](docs/bot.md#find-and-organize-archived-messages).
+**Find a message** with **Archive → Search**, add private tags or star important records. Enable text indexing in Settings for new records. Use `/dialogs` to export full conversations as Markdown, JSON or HTML. See the [bot guide](docs/bot.md#find-and-organize-archived-messages).
 
 **Protect your archive.** Fresh installations schedule seven rotating daily snapshots. Keep a second copy off the VPS and store the key separately. See [backup and recovery](docs/operations.md#scheduled-backups).
 

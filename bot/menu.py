@@ -1,4 +1,5 @@
 import asyncio
+import re
 from datetime import UTC, datetime
 
 from aiogram.types import InlineKeyboardButton as Button
@@ -65,7 +66,13 @@ async def send_restored(bot, uid, key, dialog=False, options=()):
 def keyboard(rows):
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [Button(text=t, callback_data=v) for t, v in row] for row in rows
+            [
+                Button(text=t, url=v)
+                if v.startswith("https://")
+                else Button(text=t, callback_data=v)
+                for t, v in row
+            ]
+            for row in rows
         ]
     )
 
@@ -74,14 +81,27 @@ def date(ts):
     return datetime.fromtimestamp(ts, UTC).strftime("%d.%m.%Y %H:%M UTC")
 
 
+def navigation():
+    return [
+        [
+            (tr("📖 Как пользоваться", "📖 How to use"), "help"),
+            (tr("🔒 Приватность", "🔒 Privacy"), "privacy"),
+        ],
+        LANG,
+    ]
+
+
 def home():
     return [
-        [(tr("💬 Полные диалоги", "💬 Full dialogs"), "dialogs:0")],
-        [(tr("📦 Архив сообщений", "📦 Message archive"), "list:0:")],
+        [
+            (tr("💬 Полные диалоги", "💬 Full dialogs"), "dialogs:0"),
+            (tr("📦 Архив", "📦 Archive"), "list:0:"),
+        ],
         [
             (tr("⚙️ Настройки", "⚙️ Settings"), "cfg"),
             (tr("🔐 Безопасность", "🔐 Security"), "security"),
         ],
+        *navigation(),
     ]
 
 
@@ -104,8 +124,10 @@ def notice():
     )
 
 
-HOME = home()
 LANG = [("🇷🇺 Русский", "lang:ru"), ("🇬🇧 English", "lang:en")]
+
+
+HOME = home()
 
 
 async def group(bot, m, owner):
@@ -180,6 +202,7 @@ async def menu(bot, owner, uid, action="home", message_id=None):
             )
 
     op, *args = action.split(":")
+    guard.take_prompt(uid)
     if op == "lang":
         if not args:
             return await show("Язык / Language", [LANG])
@@ -195,6 +218,31 @@ async def menu(bot, owner, uid, action="home", message_id=None):
                 "Сбор для вашего диалога остановлен.",
                 "Collection for your chat has stopped.",
             )
+        )
+    if op == "privacy":
+        return await show(
+            tr(
+                "🔒 Политика конфиденциальности NETSOR\n\n"
+                "1. В подключённых чатах Telegram Business бот получает сообщения, вложения, имена и ID. Владелец отвечает за уведомление и согласие.\n\n"
+                "2. Входящие по умолчанию остаются в зашифрованном буфере до 24 часов после получения или правки. Изменения и удаления могут попасть в архив. Полные диалоги включают обе стороны.\n\n"
+                "3. Срок архива задаёт владелец, по умолчанию 30 дней. Владелец и читатели с доступом к чату могут расшифровать записи. Выгрузки проходят через Telegram.\n\n"
+                "4. Кнопка отказа или /stop останавливает новый сбор для вашего чата. Удаление своих сообщений требует отдельного подтверждения. Резервные копии и выгрузки могут сохраниться.",
+                "🔒 NETSOR privacy policy\n\n"
+                "1. In connected Telegram Business chats the bot receives messages, attachments, names and IDs. The owner handles notice and consent.\n\n"
+                "2. Incoming messages are buffered encrypted for up to 24 hours after receipt or an edit by default. Edits and deletions may be archived. Full dialogs include both sides.\n\n"
+                "3. The owner sets retention, initially 30 days. The owner and authorized chat readers can decrypt records. Exports pass through Telegram.\n\n"
+                "4. Tap Stop collection or send /stop to stop new collection for your chat. Erasing your messages requires separate confirmation. Backups and exports may remain.",
+            ),
+            [
+                [
+                    (
+                        tr("📄 Полный документ", "📄 Full policy"),
+                        "https://github.com/RUdolf1517/netsor/blob/main/PRIVACY.md",
+                    )
+                ],
+                [(tr("⏸ Остановить сбор", "⏸ Stop collection"), "stop")],
+                [(tr("Удалить мои сообщения", "Erase my messages"), "ask:erase_mine")],
+            ],
         )
     if op == "lock":
         guard.cancel(uid)
@@ -216,42 +264,51 @@ async def menu(bot, owner, uid, action="home", message_id=None):
         guard.cancel(uid)
         return await show(
             tr("🔒 NETSOR · доступ заблокирован", "🔒 NETSOR · access locked"),
-            [[(tr("Открыть по PIN", "Unlock with PIN"), "pin:unlock")], LANG],
+            [
+                [(tr("Открыть по PIN", "Unlock with PIN"), "pin:unlock")],
+                [(tr("🔒 Приватность", "🔒 Privacy"), "privacy")],
+                LANG,
+            ],
             None,
         )
     if pin.get("enabled"):
         await rpc(uid, "interactive")
     if op == "help":
         return await show(
-            commands.help_text(),
+            tr("📖 NETSOR · как пользоваться", "📖 NETSOR · how to use")
+            + "\n\n"
+            + commands.help_text(),
             [
                 [
-                    (tr("📦 Архив", "📦 Archive"), "list:0:"),
-                    (tr("Конфиденциальность", "Privacy"), "privacy"),
-                ]
+                    (tr("📦 Об архиве", "📦 Using the archive"), "guide:archive"),
+                    (tr("🔎 О поиске", "🔎 Finding records"), "guide:search"),
+                ],
+                [
+                    (tr("🔐 Доступ", "🔐 Access"), "guide:access"),
+                    (tr("🔒 Приватность", "🔒 Privacy"), "privacy"),
+                ],
             ],
+        )
+    if op == "guide":
+        sections = {
+            "archive": tr(
+                "📦 Архив\n\nВыберите дату в UTC или тип записи. В карточке доступны история версий и удаление своих записей. Удаление в Telegram может оставить копию в архиве.",
+                "📦 Archive\n\nChoose a UTC date or record type. Open a record to see versions or erase your own entry. Deleting a message in Telegram may leave an archived copy.",
+            ),
+            "search": tr(
+                "🔎 Поиск\n\nНажмите «Поиск» и отправьте слово. Для поиска по личным меткам откройте доступную для чтения запись и добавьте метку. Звезда сохраняет запись в избранном.",
+                "🔎 Search\n\nTap Search and send a word. Tag a readable record to find it by your private label. Tap the star to add it to Favorites.",
+            ),
+            "access": tr(
+                "🔐 Доступ\n\nВладелец выдаёт доступ к чтению по ID для каждого чата отдельно. ID указан на главном экране. Если доступен PIN, включите его в разделе «Безопасность».",
+                "🔐 Access\n\nThe owner grants read access per chat using your ID on the home screen. If eligible, set a PIN in Security.",
+            ),
+        }
+        return await show(
+            sections[args[0]], [[(tr("📦 Архив", "📦 Archive"), "list:0:")]], "help"
         )
     if op == "my_id":
         return await show(tr("Ваш Telegram ID", "Your Telegram ID") + f" · {uid}")
-    if op == "privacy":
-        return await show(
-            tr(
-                "По умолчанию входящие хранятся в зашифрованном буфере до 24 часов. В архив попадают удалённые и изменённые входящие по настройкам. Режим полных диалогов сохраняет обе стороны и правки для выгрузки владельцем. "
-                "Расшифровка доступна владельцу и тем, кому он выдал доступ к чату. "
-                "Восстановленные файлы передаются через Telegram.\n\n"
-                "Чтобы удалить свою запись, откройте /archive и выберите её. "
-                "Команда /stop останавливает сбор в этом чате. Ранее сохранённые "
-                "записи остаются до удаления или истечения срока хранения. "
-                "В резервных копиях они могут храниться дольше.",
-                "Incoming messages are buffered encrypted for up to 24 hours by default. Edits and deletions are archived according to your settings. Full dialogs retain both sides and edits for owner export. "
-                "The owner and readers they authorize for the chat can decrypt them. "
-                "Restored files pass through Telegram.\n\n"
-                "To erase your own record, select it in /archive. "
-                "Use /stop to stop collection in this chat. Earlier records remain "
-                "until erased or expired. Backups may retain them longer.",
-            ),
-            [[(tr("📦 Архив", "📦 Archive"), "list:0:")]],
-        )
     if op == "history_help":
         return await show(
             tr(
@@ -349,22 +406,22 @@ async def menu(bot, owner, uid, action="home", message_id=None):
             rows = [[(tr("📦 Мои записи", "📦 My records"), "list:0:")]]
             if info.get("admin") or info.get("reader") or pin.get("enabled"):
                 rows.append([(tr("🔐 Безопасность", "🔐 Security"), "security")])
-            rows.append(
-                [(tr("Удалить мои сообщения", "Erase my messages"), "ask:erase_mine")]
-            )
-            rows.append([(tr("Команды", "Commands"), "help")])
-            rows.append(LANG)
+            rows.extend(navigation())
             return await show(
                 tr(
-                    f"♞ NETSOR · личный кабинет\nВаш ID {uid}\n\nДоступ к расшифровке выдаёт владелец. Остановить сбор для вашего диалога — /stop.",
-                    f"♞ NETSOR · Private area\nYour ID {uid}\n\nThe owner controls decryption access. Use /stop to opt out of collection for your chat.",
+                    f"♞ NETSOR · личный архив\n\n👤 Telegram ID · {uid}\n"
+                    "• Владелец выдаёт доступ к чтению по вашему ID.\n"
+                    "• Отказ от сбора и удаление сообщений — в разделе «Приватность».",
+                    f"♞ NETSOR · personal archive\n\n👤 Telegram ID · {uid}\n"
+                    "• The owner grants read access using your ID.\n"
+                    "• Open Privacy to stop collection or erase your messages.",
                 ),
                 rows,
                 None,
             )
         cfg = await settings(uid)
         rows = home()
-        lines = ["NETSOR", ""]
+        lines = [tr("♞ NETSOR · управление", "♞ NETSOR · dashboard"), f"👤 Telegram ID · {uid}", ""]
         if not info.get("connected"):
             lines.append(
                 tr(
@@ -495,14 +552,40 @@ async def menu(bot, owner, uid, action="home", message_id=None):
         else:
             await rpc(uid, "mark", id=args[0], favorite=args[1] == "1")
         return await panels.archive(uid, root, "item", args, show)
-    if op == "searchhelp":
+    if op == "lookup":
+        guard.prompt(uid, "lookup")
         return await show(
             tr(
-                "Поиск по архиву и личным меткам\n\n/search слово\n/tag ID метка\n/tag ID — убрать метку\n\nПоиск по тексту и именам файлов включается в настройках для новых записей.",
-                "Search archived messages and your tags\n\n/search word\n/tag ID label\n/tag ID removes the tag\n\nEnable text and filename indexing in Settings for new records.",
+                "Отправьте ID записи (24 символа) или числовой ID чата в течение двух минут.",
+                "Send a record ID (24 characters) or numeric chat ID within two minutes.",
             ),
             back="list:0:",
         )
+    if op == "invalid_id":
+        return await show(
+            tr("Проверьте ID записи или чата.", "Check the record or chat ID."),
+            back="lookup",
+        )
+    if op in ("searchhelp", "label"):
+        if op == "label":
+            guard.prompt(uid, "tag:" + args[0])
+            return await show(
+                tr(
+                    "🏷 Личная метка\n\nОтправьте метку в течение двух минут. Для удаления отправьте один минус (−).",
+                    "🏷 Private tag\n\nSend a tag within two minutes. Send a single minus (−) to remove it.",
+                ),
+                back="item:" + args[0],
+            )
+        guard.prompt(uid, "search")
+        return await show(
+            tr(
+                "🔎 Поиск по архиву\n\nОтправьте слово или метку в течение двух минут. Поиск по тексту и именам файлов доступен для записей, сохранённых с включённым индексом.",
+                "🔎 Search archive\n\nSend a word or tag within two minutes. Text and filename search covers records saved with indexing enabled.",
+            ),
+            back="list:0:",
+        )
+    if op == "too_long":
+        return await show(tr("Текст слишком длинный. Откройте ввод ещё раз.", "Text too long. Open the prompt again."))
     if op in ("search", "moresearch"):
         query = ":".join(args) if op == "search" else search_query(uid, args[0])
         result = await rpc(
@@ -1027,3 +1110,25 @@ def command(text):
     if cmd in ("/start", "/find") and args and len(args[0]) == 24:
         return "item:" + args[0]
     return "home"
+
+
+def private_action(uid, owner, text):
+    pending = guard.take_prompt(uid)
+    text = (text or "").strip()
+    if pending and text and not text.startswith("/"):
+        if len(text.encode()) > (512 if pending == "search" else 256):
+            return "too_long"
+        if pending == "lookup":
+            if re.fullmatch("[0-9a-fA-F]{24}", text):
+                return "item:" + text.lower()
+            if re.fullmatch("-?[0-9]{1,18}", text):
+                return f"list:0:chat={int(text)}"
+            return "invalid_id"
+        if pending.startswith("tag:") and text in ("-", "−"):
+            text = ""
+        return pending + ":" + text
+    raw, *args = text.split() or [""]
+    name = raw.partition("@")[0]
+    if uid != owner and name not in commands.PUBLIC and name != "/stop":
+        return "home"
+    return command(" ".join([name, *args]))

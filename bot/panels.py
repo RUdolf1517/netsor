@@ -116,6 +116,7 @@ async def archive(uid, root, op, args, show):
                     )
                 ]
             )
+            rows[-1].append((tr("🏷 Метка", "🏷 Tag"), "label:" + key))
         if ready and reader:
             rows.append([(tr("🔓 Восстановить", "🔓 Restore"), "ask:restore:" + key)])
         rows.append(
@@ -151,6 +152,7 @@ async def archive(uid, root, op, args, show):
         )
         if root:
             rows.append([(tr("👤 По диалогу", "👤 By chat"), "pick:0")])
+        rows.append([(tr("По ID записи или чата", "By record or chat ID"), "lookup")])
         if event.startswith("chat="):
             query["chat"] = int(event[5:])
         elif event.startswith("date="):

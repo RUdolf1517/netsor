@@ -4,30 +4,27 @@ Use the private chat with the bot for controls. NETSOR follows your Telegram lan
 
 ## Commands
 
+The private menu has four commands in English and Russian. On startup NETSOR replaces the default, English and Russian command lists for all private chats, including any custom entries in those lists.
+
+| Command | Action |
+| --- | --- |
+| `/start` | Open your dashboard, see your Telegram ID and choose a language |
+| `/archive` | Browse, filter and search records available to you |
+| `/help` | Open guides to records, search and access |
+| `/privacy` | Read the [privacy policy](../PRIVACY.md), stop collection or confirm erasure |
+
+Private `/stop` remains available for urgent withdrawal even when locked. To manage a PIN or lock access, open **Security** if eligible. Select **Archive → By record or chat ID** to open a record or filter by chat. Use **Date** for the UTC calendar and open a record for **Version history**. Owner shortcuts and group commands remain available.
+
+### Owner and group controls
+
 | Command | Where | Effect |
 | --- | --- | --- |
-| `/help` | Private | Show user commands with argument hints |
-| `/archive` | Private | Browse records visible to you |
-| `/deleted` | Private | Filter by deleted messages |
-| `/edited` | Private | Review received versions of edited incoming messages |
-| `/media` | Private | Show records with attachments |
-| `/calendar` | Private | Pick a UTC date |
-| `/history ID` | Private | Show versions using the 24-character record ID from /archive |
-| `/id` | Private | Show your numeric Telegram ID |
-| `/privacy` | Private | Learn about collection, withdrawal and erasure |
-| `/start` | Private | Home and one-time owner activation for all available private Business chats |
-| `/security` | Private | Optional six-digit PIN, permissions and owner activity log |
-| `/lock` | Private | Lock PIN-protected access immediately |
-| `/language` | Private | Switch English and Russian |
 | `/inbox` | Owner, private | Inspect stuck events and confirm retries for failed incoming deletion notifications |
 | `/retrycleanup` | Owner, private | Retry deferred group deletions |
 | `/health` | Owner, private | Database and WAL size, free disk, engine RSS and verified backup time |
 | `/queue` | Owner, private | Inbox, oldest pending record, throughput, failed jobs, delivery and cleanup |
 | `/diagnostics` | Owner, private | Engine version, RPC compatibility, codec and error counters |
 | `/server` | Owner, private | Review versions, install a prepared update or restart NETSOR |
-| `/find ID` | Private | Open an accessible record |
-| `/date YYYY-MM-DD` | Private | Filter by archive date in UTC |
-| `/chat ID` | Private | Filter by source chat |
 | `/stop` | Private or group | Withdraw consent for that source |
 | `/destination` | Archive group | Ask the owner to confirm the encrypted destination |
 | `/netsor` and `/off` | Source group | Legacy group source settings |
@@ -36,8 +33,6 @@ Use the private chat with the bot for controls. NETSOR follows your Telegram lan
 | `/threshold 2000` | Owner, private | Set Markdown threshold to 1–100000 characters |
 | `/grant USER_ID CHAT_ID` | Owner, private | Allow decryption of archived records from one chat |
 | `/revoke USER_ID CHAT_ID` | Owner, private | Remove the grant |
-
-The bot syncs private command descriptions at startup in English and Russian. Telegram selects the menu language. Use /language for bot replies. The archive filters respect existing access rights.
 
 Set CHAT_ID to 0 to manage the group administrator role. The role alone grants no decryption or server permissions. A group operator must also be a Telegram administrator of the group. Grant the bot sufficient visibility to verify administrators and receive ordinary group messages.
 
@@ -70,8 +65,8 @@ The poller retries unexpected handler errors up to five times before skipping th
 ## Find and organize archived messages
 
 - **Settings → Text search** enables encrypted local indexing for future messages. Turn it off to remove the index. It does not backfill older records. Search covers deleted and edited incoming records the caller may decrypt.
-- Use `/search invoice` to match a substring of the original text, filename or one of your tags. Open **Deleted messages → Search** for a reminder. Searches inspect up to 500 records per page. Continue with **Next**. Query text is sent through Telegram and is held in bot memory for pagination for up to two minutes.
-- Open a record to toggle its star. Use **Favorites** to see your stars. `/tag ID travel` sets a private label. Send `/tag ID` to clear it. Tags work without text indexing.
+- Open **Archive → Search** and send `invoice` within two minutes to match a substring of the original text, filename or one of your tags. Searches inspect up to 500 records per page. Continue with **Next**. Query text is sent through Telegram and is held in bot memory for pagination for up to two minutes.
+- Open a record to toggle its star. Use **Favorites** to see your stars. Tap **Tag** on a readable record and send a label within two minutes. Send a single minus to clear it. Tags work without text indexing.
 - The owner can open an album item and choose **Get album**. The ZIP contains available deleted items from that chat and album, sorted by Telegram date and message ID in the transcript. Older releases did not index album membership. Missing messages cannot be inferred. **Compare versions** includes retained versions from edit tracking or full capture.
 
 ## Export and privacy
@@ -82,7 +77,7 @@ Open `/dialogs` and select a chat. **Format and dates** shows a command for that
 
 Use `/grant USER CHAT 24` to authorize reading for 24 hours (1–8760 hours). Omitting the duration gives ongoing access. Only the owner can issue grants. Chat 0 is for administration and does not accept a duration. Access is checked again after decoding.
 
-Use `/erase_mine` and confirm to remove your own messages across active records, dialogs, buffers and associated search data. It also removes your stars and tags. Use `/stop` first to stop future capture. A group post may remain until Telegram permits cleanup. Backups have independent lifetimes.
+Select **Privacy → Erase my messages** and confirm to remove your own messages across active records, dialogs, buffers and associated search data. It also removes your stars and tags. Use `/stop` first to stop future capture. A group post may remain until Telegram permits cleanup. Backups have independent lifetimes.
 
 **Edits** and **Deletions** are independent settings. Edits are enabled by
 default. The first received edit archives the preceding version if still
