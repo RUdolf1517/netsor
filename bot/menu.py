@@ -330,7 +330,7 @@ async def menu(bot, owner, uid, action="home", message_id=None):
         if op == "queue":
             links.append([(tr("Входящие события", "Incoming events"), "inbox")])
         return await show(health.render(op, data), links, "server")
-    if op in ("server", "prepare", "apply"):
+    if op in ("server", "update", "check_status", "prepare", "apply"):
         return await panel(uid, owner, op, args, show)
     if op == "confirm":
         op, *args = guard.consume(uid, args[0]).split(":")
@@ -1098,7 +1098,9 @@ def command(text):
         return "security"
     if cmd.removeprefix("/") in health.PAGES and cmd.startswith("/"):
         return cmd[1:]
-    if cmd == "/server":
+    if cmd == "/update":
+        return "update"
+    if cmd in ("/server", "/status"):
         return "server"
     if cmd == "/language":
         return "lang"

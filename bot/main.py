@@ -16,7 +16,7 @@ from aiogram.exceptions import (
 )
 from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboardMarkup
 
-from . import commands, health, inbox, receipts
+from . import commands, health, inbox, maintenance, receipts
 from .i18n import select, tr
 from .ipc import QuotaExceeded, rpc
 from .menu import date, group, menu, private_action
@@ -327,6 +327,7 @@ async def main():
             poll(bot, owner),
             deliver(bot, owner, me.username),
             health.monitor(bot, owner),
+            maintenance.monitor(bot, owner),
             commands.register(bot),
         )
 

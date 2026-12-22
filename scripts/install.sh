@@ -15,6 +15,9 @@ dir=$app/releases/$release
 exec 9>/run/netsor-maintenance.lock
 flock -w 60 9
 if [[ $operation == stage ]]; then
+    if [[ -n ${NETSOR_VERIFIED_REV:-} ]]; then
+        [[ $(<"$state/current") == "$NETSOR_EXPECT_CURRENT" && $(<"$state/staged") == "$NETSOR_EXPECT_STAGED" ]]
+    fi
     [[ -s $state/current && $(<"$state/mode") == "$mode" ]] || { echo 'Install in the same mode first.' >&2; exit 1; }
     [[ "$app/current" -ef "$app/releases/$(<"$state/current")" && $(<"$state/current") != "$(<"$state/staged")" ]] ||
         { echo 'Run netsorctl status to reconcile the active release first.' >&2; exit 1; }
@@ -62,6 +65,13 @@ else
     fi
 fi
 if [[ $operation == stage ]]; then
+    if [[ -n ${NETSOR_VERIFIED_REV:-} ]]; then
+        [[ ${NETSOR_VERIFIED_REV} =~ ^[0-9a-f]{64}$ && $release == *-"${NETSOR_VERIFIED_REV:0:12}"-* ]]
+        printf '%s %s\n' "$release" "$NETSOR_VERIFIED_REV" > "$state/.verified"
+        mv -Tf "$state/.verified" "$state/verified"
+    else
+        rm -f "$state/verified"
+    fi
     echo "$release" > "$state/.staged"
     mv -Tf "$state/.staged" "$state/staged"
     echo "Prepared $release. Open /server in Telegram or run sudo netsorctl update."
@@ -106,5 +116,5 @@ printf '%s\n' "$release" > "$state/current"
 systemctl daemon-reload
 systemctl enable --now netsor-control.path "${units[@]}"
 scripts/install-backups.sh
-scripts/install-tools.sh
+scripts/install-tools.sh --daily
 echo "Installed $release. Check /server or sudo netsorctl status."

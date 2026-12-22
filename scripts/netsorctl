@@ -79,6 +79,9 @@ case "$action" in
         elif [[ -n $staged ]] && rmdir "$inbox/update-$staged" 2>/dev/null; then action=update
         else exit 0; fi
         sleep 3 ;;
+    auto)
+        [[ -n ${2:-} && $staged == "$2" && $(<"$state/verified") == "$2 ${3:-}" ]] || exit 1
+        action=update ;;
     update|restart) ;;
     *) echo 'Usage: netsorctl [status|restart|update]' >&2; exit 2 ;;
 esac

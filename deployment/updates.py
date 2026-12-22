@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Root-only host utility. Stage the tested main revision, never activate it."""
+"""Root-only host utility. Stage verified main revisions and optionally activate on the host timer."""
 
 import fcntl
 import hashlib
@@ -9,6 +9,7 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import zipfile
@@ -19,6 +20,22 @@ REPO = "RUdolf1517/netsor"
 
 
 def github(path, output=None):
+    if not os.getenv("GH_TOKEN") and not os.getenv("GITHUB_TOKEN") and output is None:
+        return json.loads(
+            subprocess.check_output(
+                [
+                    "curl",
+                    "-q",
+                    "--proto",
+                    "=https",
+                    "-fsS",
+                    "--max-time",
+                    "60",
+                    f"https://api.github.com/repos/{REPO}/{path}",
+                ],
+                timeout=65,
+            )
+        )
     cmd = ["gh", "api", "--hostname", "github.com", f"repos/{REPO}/{path}"]
     if output is not None:
         subprocess.run(cmd, stdout=output, check=True, timeout=600)
@@ -104,11 +121,33 @@ def docker(root, rev, run):
     subprocess.run(["docker", "load", "--input", root / "image"], check=True)
 
 
-def stage():
+def publish(status):
+    tmp = STATE / ".check-status"
+    tmp.write_text(status + "\n")
+    tmp.chmod(0o644)
+    tmp.replace(STATE / "check-status")
+
+
+def activate(release, rev):
+    if github("commits/main")["sha"] != rev:
+        return "changed"
+    publish("installing")
+    subprocess.run(["/usr/local/sbin/netsorctl", "auto", release, rev], check=True)
+    return "updated"
+
+
+def stage(auto=False):
     rev = github("commits/main")["sha"]
     current = (STATE / "current").read_text().strip()
-    if (STATE / "staged").read_text().strip() or f"-{rev[:12]}-" in current:
-        return
+    if not re.fullmatch("[a-f0-9]{64}", rev):
+        raise ValueError("Invalid commit")
+    staged = (STATE / "staged").read_text().strip()
+    if f"-{rev[:12]}-" in current:
+        return "current"
+    if staged:
+        verified = STATE / "verified"
+        if not verified.exists() or not verified.read_text().startswith(staged + " "):
+            return "manual"
     run = verified_run(
         rev,
         github("actions/workflows/ci.yml/runs?branch=main&event=push&per_page=10")[
@@ -116,8 +155,9 @@ def stage():
         ],
     )
     if run is None:
-        print("Waiting for successful main CI")
-        return
+        return "waiting"
+    if staged and verified.read_text().strip() == f"{staged} {rev}":
+        return activate(staged, rev) if auto else "ready"
     mode = (STATE / "mode").read_text().strip()
     if mode not in ("docker", "native"):
         raise ValueError("Invalid installation mode")
@@ -126,12 +166,20 @@ def stage():
     with tempfile.TemporaryDirectory(dir="/var/lib") as work:
         root = Path(work)
         repo = source(root, rev)
-        if mode == "docker":
+        artifact = mode == "docker" and bool(
+            os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN")
+        )
+        if artifact:
             docker(root, rev, run)
         if github("commits/main")["sha"] != rev:
             raise ValueError("main changed during staging")
         env = {k: os.environ[k] for k in ("PATH", "HOME") if k in os.environ}
-        if mode == "docker":
+        env.update(
+            NETSOR_VERIFIED_REV=rev,
+            NETSOR_EXPECT_CURRENT=current,
+            NETSOR_EXPECT_STAGED=staged,
+        )
+        if artifact:
             version = re.search(
                 r'^version = "([a-zA-Z0-9._-]+)"',
                 (repo / "Cargo.toml").read_text(),
@@ -147,10 +195,30 @@ def stage():
             command = ["bash", "scripts/vps.sh", mode, "stage"]
         subprocess.run(command, cwd=repo, env=env, check=True)
 
+    release = (STATE / "staged").read_text().strip()
+    if not release or (STATE / "verified").read_text().strip() != f"{release} {rev}":
+        raise RuntimeError("Prepared release changed")
+    return activate(release, rev) if auto else "ready"
+
+
+def check(auto=False):
+    publish("checking")
+    if not auto:
+        try:
+            (STATE / "inbox" / "check").rmdir()
+        except FileNotFoundError:
+            pass
+    try:
+        status = stage(auto)
+        publish("current-auto" if auto and status == "current" else status)
+    except Exception:
+        publish("failed")
+        raise
+
 
 if __name__ == "__main__":
-    if os.getuid() != 0:
-        raise SystemExit("Run as root")
+    if os.getuid() != 0 or sys.argv[1:] not in ([], ["--auto"]):
+        raise SystemExit("Run as root: netsor-stage [--auto]")
     with open("/run/netsor-stage.lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        stage()
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        check(sys.argv[1:] == ["--auto"])

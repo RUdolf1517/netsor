@@ -2,6 +2,8 @@
 
 Use a dedicated Linux VPS with systemd, a terminal, sudo and outbound HTTPS. The examples target Ubuntu 24.04. Debian 12 works with Docker or a separate Python 3.12 installation for native mode. Use a host with enough RAM and disk for a Rust release build. Encrypted PGN can grow to more than twelve times the input size.
 
+Fresh managed installs enable daily updates from main at 06:00 server time and owner-triggered checks. Both run trusted project build scripts as root. Read the [update requirements and controls](operations.md#automatic-staging) before installing. Native updates need Rust and Cargo available to root as well as the installing user.
+
 ## Common steps
 
 ```bash

@@ -16,7 +16,7 @@ For a reviewed tag, check it out yourself and run the matching command:
 
 Review the release ID under **Settings → Server**. Select **Install** and confirm within two minutes. A different staged release invalidates the confirmation. The bot may be offline for a minute or more. Reopen /server for the result. For restarts, select **Restart NETSOR**. Wait for any active restoration or delivery to finish first.
 
-The host accepts only a restart or the exact staged release ID. A systemd path unit watches for requests. The bot cannot pass a Git URL, choose a shell command or reboot the machine. Host scripts and service units remain root-managed. Review changes to these files separately when upgrading between deployment layouts.
+The host accepts a fixed update check, a restart or the exact staged release ID. A systemd path unit watches for requests. The bot cannot pass a Git URL, choose a shell command or reboot the machine. Host scripts and service units remain root-managed. Review changes to these files separately when upgrading between deployment layouts.
 
 Existing installations need the updated host tools for activation recovery and locked Docker tagging. From the reviewed checkout, run `sudo install -m755 scripts/netsorctl /usr/local/sbin/netsorctl` and `sudo install -m755 deployment/updates.py /usr/local/sbin/netsor-stage`. After an interrupted activation, run `sudo netsorctl status` before staging again. The controller checks the active link and readiness marker under the maintenance lock. If the running release cannot be identified, inspect the service logs before continuing.
 
@@ -213,38 +213,31 @@ The delivery worker records one outstanding Telegram receipt in a private file u
 
 ## Automatic staging
 
-This optional timer trusts the NETSOR main branch and its GitHub Actions
-workflow. Only enable it if you trust maintainers with host access. The
-stager checks a successful push run on the current main SHA, validates the
-source archive revision and rechecks main before staging. A digest check
-protects artifact integrity. It cannot protect against a compromised publisher.
+Fresh managed installations enable two modes. Both require trust in the NETSOR repository and GitHub Actions workflow. Source builds execute code from main as root. Successful CI and artifact digests cannot protect against a compromised publisher.
 
-Install GitHub CLI and curl. Give root a dedicated read-only GitHub token
-with repository Contents and Actions read permission in
-`/etc/netsor/updates.env` as `GH_TOKEN=...` (mode 0600), or use a
-root login already configured for gh. Never put this token in bot.env.
-Install host tools on older installations from a trusted checkout.
+- **Automatic** — `netsor-update.timer` runs at 06:00 server local time, catching up after downtime. The service checks the latest main revision against a successful push run of this repository’s CI. It checks main again before activation and passes the exact verified release and revision to the controller. A separately prepared manual release takes priority and is never automatically activated. CI failures or an unready main leave the running installation in place.
+- **Manual** — send `/update` or use **Server → Check for updates**. The private owner panel requests a check through `netsor-stage.path`. The host prepares a candidate. Confirm its version to install immediately. A candidate prepared this way is also eligible for the next daily run. The owner receives status messages after checks and restarts. The four public commands remain unchanged.
+
+On an existing managed VPS, use the [one-time installer](../README.md#updates) with `enable-updates`, or from a trusted checkout:
 
 ```bash
-sudo scripts/install-tools.sh
-sudo systemctl enable --now netsor-stage.timer
-sudo systemctl start netsor-stage.service
+sudo scripts/install-tools.sh --daily
+sudo systemctl start netsor-update.service
+sudo systemctl list-timers netsor-update.timer
 sudo netsorctl status
 ```
 
-The host checks every six hours and keeps an existing staged release.
-Docker on Linux amd64 downloads the CI image and validates GitHub's SHA-256
-digest before loading. Artifacts expire after seven days. Native mode uses
-the verified source revision and requires root's configured Rust toolchain,
-Python 3.12 and build dependencies. It builds with one Cargo job. Keep
-at least 2 GiB free and allow extra room for native builds. Use the manual
-installer if artifacts expire or you use another architecture.
+The first command replaces the old six-hour staging schedule. The second can immediately install and restart. Ordinary app updates leave the root-owned tools and service units separate. Allow at least 2 GiB free and extra space for a build. With public GitHub access and curl, the host builds the verified source locally. Native builds require Python 3.12 and root's configured Rust toolchain. Docker builds require Docker Engine and Compose.
 
-The owner selects **Install** in `/server` and confirms the displayed
-release. The host takes a snapshot first and reverts the database and
-release if startup fails. Stop checks with
-`sudo systemctl disable --now netsor-stage.timer`. Host scripts and units
-are maintained separately from application releases.
+For prebuilt Linux amd64 Docker images, install GitHub CLI and set a dedicated read-only `GH_TOKEN` with Contents and Actions read access in root-only `/etc/netsor/updates.env` (0600). Artifacts expire after seven days. The host checks the digest before loading. Remove the token to use a local build. Never put it in bot.env.
+
+To keep manual checks only, disable both timers. To block Telegram checks too, disable the path unit. Existing staged installs and restarts still use the separate control path.
+
+```bash
+sudo systemctl disable --now netsor-update.timer netsor-stage.timer
+sudo systemctl disable --now netsor-stage.path
+sudo journalctl -u netsor-update.service -u netsor-stage.service -u netsor-control.service
+```
 
 ## Encrypted S3 copies
 
