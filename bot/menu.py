@@ -215,9 +215,11 @@ async def menu(bot, owner, uid, action="home", message_id=None):
         await rpc(uid, "consent", chat=uid, on=False)
         return await show(
             tr(
-                "Сбор для вашего диалога остановлен.",
-                "Collection for your chat has stopped.",
-            )
+                "Сбор для вашего диалога остановлен. Ранее сохранённые сообщения можно удалить отдельно.",
+                "Collection for your chat has stopped. You can erase your earlier messages separately.",
+            ),
+            [[(tr("Удалить мои сообщения", "Erase my messages"), "ask:erase_mine")]],
+            "privacy",
         )
     if op == "privacy":
         return await show(
@@ -645,8 +647,8 @@ async def menu(bot, owner, uid, action="home", message_id=None):
             )
         if task == "erase_mine":
             prompt = tr(
-                "Удалить все ваши сообщения из активного архива и буфера? Запись новых сообщений продолжится. Копии могут остаться в резервных снимках.",
-                "Erase all messages you authored from the active archive and buffer? Recording continues. Backups may retain copies.",
+                "Удалить все ваши сообщения из активного архива и буфера? Метки и избранное тоже будут удалены. Настройка сбора не изменится. Копии могут остаться в резервных снимках и выгрузках.",
+                "Erase all messages you authored from the active archive and buffer? Your tags and favorites will also be removed. Collection settings stay unchanged. Backups and exports may retain copies.",
             )
         elif task == "chat_days":
             prompt = tr(

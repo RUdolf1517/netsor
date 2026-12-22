@@ -129,3 +129,28 @@ class PrivateCommands(unittest.IsolatedAsyncioTestCase):
             for section in ("access", "archive", "search"):
                 await menu(bot, 1, 2, "guide:" + section, 5)
                 self.assertIn("help", str(bot.edit_message_text.await_args))
+
+    async def test_withdraw_then_erase(self):
+        for lang in ("ru", "en"):
+            language.set(lang)
+            bot = AsyncMock()
+            with patch("bot.menu.rpc", return_value={"removed": 1}) as rpc:
+                await menu(bot, 1, 2, "stop", 10)
+                rows = bot.edit_message_text.await_args.kwargs[
+                    "reply_markup"
+                ].inline_keyboard
+                self.assertEqual(rows[0][0].callback_data, "ask:erase_mine")
+                await menu(bot, 1, 2, rows[0][0].callback_data, 10)
+                prompt = bot.edit_message_text.await_args
+                self.assertIn(
+                    "не изменится" if lang == "ru" else "unchanged", prompt.args[0]
+                )
+                self.assertNotIn("erase_mine", [c.args[1] for c in rpc.await_args_list])
+                token = (
+                    prompt.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+                )
+                self.assertTrue(token.startswith("confirm:"))
+                await menu(bot, 1, 2, token, 10)
+                rpc.assert_awaited_with(2, "erase_mine")
+                with self.assertRaises(PermissionError):
+                    await menu(bot, 1, 2, token, 10)
