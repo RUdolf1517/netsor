@@ -1,11 +1,15 @@
 """Allow the owner to request fixed service actions from the host."""
 
+import asyncio
+import logging
 import secrets
 import time
 from pathlib import Path
 
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
 from . import health
-from .i18n import tr
+from .i18n import select, tr
 from .ipc import rpc
 
 CONTROL = Path("/var/lib/netsor-control")
@@ -17,6 +21,118 @@ def state(name):
         return (CONTROL / name).read_text().strip()
     except OSError:
         return ""
+
+
+def check_label(status):
+    if status == "current-auto" or (
+        status in ("ready", "manual") and not state("staged")
+    ):
+        status = "current"
+    return {
+        "checking": tr(
+            "Проверяю main и готовлю сборку…", "Checking main and preparing the build…"
+        ),
+        "current": tr("Установлена последняя версия.", "Already up to date."),
+        "ready": tr("Обновление готово.", "Update ready."),
+        "manual": tr(
+            "Сохранена сборка, подготовленная вручную.",
+            "Manually staged build preserved.",
+        ),
+        "waiting": tr(
+            "Для main ещё нет успешной проверки CI.",
+            "No successful CI run for main yet.",
+        ),
+        "changed": tr(
+            "Ветка main изменилась. Повторите проверку.", "Main changed. Check again."
+        ),
+        "installing": tr("Идёт установка…", "Installing…"),
+        "updated": tr("Обновление установлено.", "Update installed."),
+        "failed": tr(
+            "Ошибка обновления. Проверьте журнал VPS.",
+            "Update failed. Check the VPS journal.",
+        ),
+    }.get(status, "—")
+
+
+def request_check():
+    marker = CONTROL / "inbox" / "check"
+    if not (CONTROL / "check-status").exists():
+        return tr(
+            "Обновите служебные скрипты на VPS (scripts/install-tools.sh).",
+            "Upgrade the host tools on the VPS (scripts/install-tools.sh).",
+        )
+    if state("result") == "busy":
+        return check_label("installing")
+    try:
+        marker.mkdir(mode=0o700)
+    except FileExistsError:
+        pass
+    return check_label("checking")
+
+
+async def report(bot, owner):
+    # A root-written terminal status survives a service restart. Acknowledge
+    # only after delivery. No message content or target comes from the inbox.
+    inbox = CONTROL / "inbox"
+    for name in ("check-status", "result"):
+        path = CONTROL / name
+        if not path.exists():
+            continue
+        stamp = str(path.stat().st_mtime_ns)
+        status = state(name)
+        ack = inbox / ("seen-" + name)
+        if (
+            not status
+            or status in ("checking", "installing", "busy")
+            or state("inbox/" + ack.name) == stamp
+        ):
+            continue
+        await select(owner)
+        text = (
+            check_label(status)
+            if name == "check-status"
+            else {
+                "done": tr("NETSOR запущен", "NETSOR started"),
+                "rollback": tr(
+                    "Восстановлена предыдущая версия", "Previous version restored"
+                ),
+                "failed": tr(
+                    "Сбой операции. Проверьте журнал VPS.",
+                    "Operation failed. Check the VPS journal.",
+                ),
+            }.get(status)
+        )
+        if text and status not in ("updated", "current-auto"):
+            target = state("staged") if status in ("ready", "manual") else ""
+            label = (
+                tr("Установить ", "Install ") + target
+                if target
+                else tr("Сервер", "Server")
+            )
+            button = InlineKeyboardButton(
+                text=label, callback_data="prepare:update" if target else "server"
+            )
+            await bot.send_message(
+                owner,
+                text + "\n" + state("current"),
+                protect_content=True,
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]]),
+            )
+        tmp = inbox / ("." + ack.name + secrets.token_hex(8))
+        with tmp.open("x") as stream:
+            stream.write(stamp)
+        tmp.replace(ack)
+
+
+async def monitor(bot, owner):
+    if not (CONTROL / "current").exists():
+        return
+    while True:
+        try:
+            await report(bot, owner)
+        except Exception:
+            logging.warning("Maintenance notification unavailable")
+        await asyncio.sleep(10)
 
 
 async def panel(uid, owner, op, args, show):
@@ -37,10 +153,29 @@ async def panel(uid, owner, op, args, show):
                 "Server controls require a VPS installation.",
             )
         )
+    if op in ("update", "check_status"):
+        _pending = None
+        if op == "update":
+            status = request_check()
+        elif (CONTROL / "inbox" / "check").exists():
+            status = check_label("checking")
+        else:
+            status = check_label(state("check-status"))
+        rows = [[(tr("↻ Статус проверки", "↻ Check status"), "check_status")]]
+        if staged and staged != current:
+            rows.insert(
+                0, [(tr("⬆️ Установить ", "⬆️ Install ") + staged, "prepare:update")]
+            )
+        return await show(
+            tr("Обновление NETSOR", "NETSOR update") + "\n" + current + "\n\n" + status,
+            rows,
+            "server",
+        )
     if op == "server":
         _pending = None
         rows = [
-            [(tr("🔄 Перезапустить NETSOR", "🔄 Restart NETSOR"), "prepare:restart")]
+            [(tr("🔎 Проверить обновления", "🔎 Check for updates"), "update")],
+            [(tr("🔄 Перезапустить NETSOR", "🔄 Restart NETSOR"), "prepare:restart")],
         ]
         if staged and staged != current:
             rows.insert(
@@ -58,7 +193,11 @@ async def panel(uid, owner, op, args, show):
             tr(
                 f"🛠 Сервер · {state('mode')}\nВерсия {current}\nПоследняя операция · {result}",
                 f"🛠 Server · {state('mode')}\nVersion {current}\nLast operation · {result}",
-            ) + "\n\n" + summary,
+            )
+            + "\n"
+            + check_label(state("check-status"))
+            + "\n\n"
+            + summary,
             rows + health.links(),
             "cfg",
         )

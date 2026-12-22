@@ -1,0 +1,16 @@
+[Unit]
+Description=Check and install a verified NETSOR update
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=HOME=/root
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/bin:/root/.local/bin:/root/.cargo/bin
+EnvironmentFile=-/etc/netsor/updates.env
+ExecStart=/usr/local/sbin/netsor-stage --auto
+TimeoutStartSec=60min
+Nice=15
+IOSchedulingClass=idle
+UMask=0077
+LimitCORE=0

@@ -28,6 +28,7 @@ class Installer(unittest.TestCase):
             "curl": 'cp "$TEST_ROOT/source.tar.gz" "${!#}"',
             "git": 'touch "$TEST_ROOT/git-called"; exit 1',
             "docker": "exit 0",
+            "systemctl": 'echo "$@" >> "$TEST_ROOT/systemctl.log"',
             "sudo": 'exec "$@"',
             "cargo": "exit 0",
             "python3.12": "exit 0",
@@ -53,6 +54,7 @@ else
 fi
 echo "$@" > "$TEST_ROOT/result"
 """)
+        (scripts / "install-tools.sh").write_text('echo "$@" > "$TEST_ROOT/tools"\n')
         self.pack()
 
     def pack(self):
@@ -74,6 +76,16 @@ echo "$@" > "$TEST_ROOT/result"
         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
         self.assertFalse((self.root / "git-called").exists())
         self.assertFalse(list(self.root.glob(".netsor-build.*")))
+
+    def test_enable_updates(self):
+        (self.root / "mode").write_text("docker")
+        self.launch("enable-updates")
+        self.assertEqual((self.root / "tools").read_text().strip(), "--daily")
+        self.assertEqual(
+            (self.root / "systemctl.log").read_text().strip(),
+            "start netsor-update.service",
+        )
+        self.assertFalse((self.root / "result").exists())
 
     def test_pipe(self):
         for mode in ("native", "docker"):

@@ -185,6 +185,7 @@ async def capture(bot, owner, m, edited, revision):
             edited=edited,
             album=m.media_group_id,
             media=file is not None and not missing,
+            missing_media=missing is not None,
             size=size,
             upload=buf,
             index="\n".join(

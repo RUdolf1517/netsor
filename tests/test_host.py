@@ -98,7 +98,15 @@ class Host(unittest.TestCase):
                 (root / fault).unlink()
 
             (root / "fail").touch()
-            self.assertEqual(dispatch("update-v2"), 1)
+            (state / "verified").write_text("v2 " + "a" * 64)
+            def auto(rev):
+                return subprocess.run(
+                    ["bash", "controller", "auto", "v2", rev], cwd=root,
+                    env={**os.environ,"PATH":str(root / "bin")+":"+os.environ["PATH"]},
+                ).returncode
+            self.assertNotEqual(auto("b" * 64), 0)
+            self.assertEqual((state / "result").read_text().strip(), "failed")
+            self.assertEqual(auto("a" * 64), 1)
             self.assertEqual((state / "result").read_text().strip(), "rollback")
             self.assertEqual((app / "current").resolve().name, "v1")
             with sqlite3.connect(db) as conn:

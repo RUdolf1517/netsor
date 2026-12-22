@@ -39,6 +39,7 @@ class Reliability(unittest.IsolatedAsyncioTestCase):
                 if op == "save":
                     uploads.append(args["upload"].read())
                     self.assertEqual(args["media"], reason == "ok")
+                    self.assertEqual(args["missing_media"], reason != "ok")
                     self.assertEqual(args["index"], "caption")
                 return {"allowed": True}
 

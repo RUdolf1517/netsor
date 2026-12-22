@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch for a NETSOR owner update check
+
+[Path]
+PathExists=/var/lib/netsor-control/inbox/check
+Unit=netsor-stage.service
+
+[Install]
+WantedBy=multi-user.target

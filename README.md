@@ -58,7 +58,7 @@ Both commands run code from `main` and use elevated privileges for deployment. [
 
 By default NETSOR ignores outgoing messages and keeps incoming messages in an encrypted 24-hour buffer. An edit preserves the available original and the new revision. A deletion preserves the latest received version. Toggle each event separately in Settings. Telegram does not identify who pressed Delete.
 
-Enable **Full dialogs → Enable full dialogs** to retain both sides from then on. Choose **Full dialogs → select a chat → Get file** beside a chat for a single Markdown file or ZIP with attachments. See [storage limits and retention](docs/bot.md#storage).
+Enable **Full dialogs → Enable full dialogs** to retain both sides from then on. Choose **Full dialogs → select a chat** to see known gaps, incoming and outgoing counts, versions, attachments, size and dates. **Get file** delivers a Markdown file or ZIP with attachments. See [storage limits and retention](docs/bot.md#storage).
 
 Only messages received before deletion can be recovered. Telegram does not provide a general deletion feed for ordinary groups. View-once and self-destructing content are excluded.
 
@@ -72,7 +72,15 @@ Local archives use compact encrypted Shachofen V2 records. NETSOR renders PGN fi
 
 ## Updates
 
-Use [automatic staging](docs/operations.md#automatic-staging) to download a verified GitHub build every six hours when available. Choose **Install** in `/server` to activate it. The host rolls back a failed startup.
+Fresh managed installs [check and install updates](docs/operations.md#automatic-staging) daily at **06:00 server time**. This trusts the maintainers of `main` with host access. The timer checks for successful CI on the exact revision. Automatic installation briefly stops capture, snapshots SQLite and attempts rollback if startup fails.
+
+**Existing managed VPS** — enable both modes once with the following command. It updates root-owned host tools and runs the first automatic check immediately. Review the [prerequisites and opt-out](docs/operations.md#automatic-staging) first.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/RUdolf1517/netsor/main/install.sh | bash -s -- enable-updates
+```
+
+**Manual check** — the owner can send `/update` or tap **Server → Check for updates**. Confirm the displayed release to install immediately. The daily timer runs independently.
 
 Prepare the latest version on the VPS while the current one keeps running:
 

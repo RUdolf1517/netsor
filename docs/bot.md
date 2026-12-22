@@ -24,7 +24,8 @@ Private `/stop` remains available for urgent withdrawal even when locked. To man
 | `/health` | Owner, private | Database and WAL size, free disk, engine RSS and verified backup time |
 | `/queue` | Owner, private | Inbox, oldest pending record, throughput, failed jobs, delivery and cleanup |
 | `/diagnostics` | Owner, private | Engine version, RPC compatibility, codec and error counters |
-| `/server` | Owner, private | Review versions, install a prepared update or restart NETSOR |
+| `/server` or `/status` | Owner, private | Review versions, install a prepared update or restart NETSOR |
+| `/update` | Owner, private | Check main, prepare a verified build and offer installation |
 | `/stop` | Private or group | Withdraw consent for that source |
 | `/destination` | Archive group | Ask the owner to confirm the encrypted destination |
 | `/netsor` and `/off` | Source group | Legacy group source settings |
@@ -61,6 +62,16 @@ In full dialogs an eligible attachment that exceeds 45,000,000 bytes, is disable
 Private `/stop` takes effect when the engine commits the update. The owner can use private `/inbox`, `/queue`, `/health`, `/diagnostics` and `/server` while a download is stalled. Settings, group controls and callbacks retain queue order.
 
 The poller retries unexpected handler errors up to five times before skipping the event. The receiver retains the Telegram offset until encrypted inbox storage succeeds. A six-minute progress timeout lets Docker or systemd restart the poller. This cannot recover updates that have expired on Telegram.
+
+## Dialog coverage
+
+Open **Full dialogs** as the owner. Each row shows the number of distinct retained messages and the last receipt date. Open a row to see incoming and outgoing totals, messages marked deleted, versions, stored attachments across all versions, receipt dates in UTC and whether recording is paused.
+
+- 🟠 At least one retained version has an unavailable edit or a missing attachment. A file can be disabled, oversized or unavailable from Telegram.
+- ⚪ Some older versions lack attachment checks. NETSOR does not decrypt old conversations to reconstruct them.
+- 🟢 No known gaps in the retained versions. Telegram provides no total for unseen events. Messages never delivered, rejected before storage, expired or erased cannot be counted. Message ID gaps are not evidence of loss.
+
+The report groups revisions by connection, chat and message ID. Size sums the saved message bundles before encryption, including metadata. The fraction beside size counts measured versions out of retained versions. This differs from disk usage and export size. On old archives the first receipt may reflect the last event timestamp available at migration.
 
 ## Find and organize archived messages
 

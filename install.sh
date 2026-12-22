@@ -6,24 +6,27 @@ fail() { printf 'NETSOR: %s\n' "$*" >&2; exit 1; }
 
 bootstrap() (
     local mode=${1:-} operation=install work revision tool
-    [[ $# == 1 ]] || fail 'Usage: install.sh docker|native|update'
+    [[ $# == 1 ]] || fail 'Usage: install.sh docker|native|update|enable-updates'
     case "$mode" in
         docker|native)
             [[ ! -e /var/lib/netsor-control/current ]] || fail 'Already installed. Use update.'
             ;;
-        update)
+        update|enable-updates)
             [[ -s /var/lib/netsor-control/mode ]] || fail 'No managed installation found.'
             mode=$(</var/lib/netsor-control/mode)
             [[ $mode == docker || $mode == native ]] || fail 'Unknown installation mode.'
             operation=stage
+            if [[ $1 == enable-updates ]]; then operation=tools; fi
             ;;
-        *) fail 'Usage: install.sh docker|native|update' ;;
+        *) fail 'Usage: install.sh docker|native|update|enable-updates' ;;
     esac
     for tool in curl python3 systemctl tar sha256sum flock; do
         command -v "$tool" >/dev/null || fail "Missing $tool. See docs/install.md."
     done
     if (( EUID != 0 )); then command -v sudo >/dev/null || fail 'Install sudo or run as root.'; fi
-    if [[ $mode == docker ]]; then
+    if [[ $operation == tools ]]; then
+        echo "Enabling owner checks and daily 06:00 updates from trusted main."
+    elif [[ $mode == docker ]]; then
         docker compose version || fail 'Install Docker Engine and the Compose plugin first.'
     else
         python3.12 --version && cargo --version || fail 'Install Python 3.12 and Rust 1.88+ first.'
@@ -63,7 +66,12 @@ PY
     export NETSOR_ARCHIVE_REVISION="$revision"
     unset NETSOR_CODEC_SOURCE
     echo "NETSOR commit $revision"
-    if [[ $operation == install ]]; then
+    if [[ $operation == tools ]]; then
+        local elevate=()
+        if (( EUID != 0 )); then elevate=(sudo); fi
+        "${elevate[@]}" bash scripts/install-tools.sh --daily
+        "${elevate[@]}" systemctl start netsor-update.service
+    elif [[ $operation == install ]]; then
         bash scripts/vps.sh "$mode" install <&3
     else
         bash scripts/vps.sh "$mode" stage </dev/null
