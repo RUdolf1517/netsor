@@ -878,7 +878,8 @@ async def menu(bot, owner, uid, action="home", message_id=None):
                 ],
                 back,
             )
-        days = row.get("days") or (await settings(uid))["retention_days"]
+        cfg = await settings(uid)
+        days = row.get("days") or cfg["retention_days"]
         fmt = (
             tr("ZIP с текстом и вложениями", "ZIP with text and attachments")
             if row["media"]
@@ -893,7 +894,7 @@ async def menu(bot, owner, uid, action="home", message_id=None):
                 f" · {days} дн.",
                 f" · {days} days",
             )
-            + tr(f" · Записей: {row['count']}", f" · Records: {row['count']}")
+            + "\n\n" + panels.dialog_stats(row, cfg, info)
             + "\n\n"
             + tr(
                 "Пришлю расшифрованную переписку сюда, в личный чат с ботом. В группу файл не попадёт.",

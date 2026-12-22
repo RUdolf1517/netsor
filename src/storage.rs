@@ -28,6 +28,7 @@ pub enum Command<'a> {
         revision: i64,
         #[serde(default)]
         media: bool,
+        missing_media: Option<bool>,
         #[serde(default)]
         edited: bool,
         #[serde(default)]
@@ -135,6 +136,7 @@ pub async fn handle(
             size,
             data,
             media,
+            missing_media,
             edited,
             album,
             index,
@@ -142,6 +144,7 @@ pub async fn handle(
         } => {
             let id = hex::encode(random::<12>());
             let key = Zeroizing::new(random::<32>());
+            let mut bundle_bytes = size as i64;
             let pending = match (size, data) {
                 (0, Some(encoded)) => {
                     let Ok(bytes) = B64.decode(encoded) else {
@@ -150,6 +153,7 @@ pub async fn handle(
                     if bytes.is_empty() || bytes.len() > 46 * 1024 * 1024 {
                         return Ok(json!({"error":"invalid"}));
                     }
+                    bundle_bytes = bytes.len() as i64;
                     seal(&key[..], &id, &bytes)?
                 }
                 (1.., None) if size <= 46 * 1024 * 1024 => vec![0],
@@ -161,7 +165,7 @@ pub async fn handle(
                 }
 
             let profile = Profile::configured()?;
-            let added=query("INSERT INTO entries(id,chat,mid,author,revision,origin,wrapped,pending,media,dialog,ecc,compressed) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(origin,chat,mid,revision) DO NOTHING").bind(&id).bind(chat).bind(mid).bind(author).bind(revision).bind(origin).bind(wrapped).bind(pending).bind(media).bind(dialog).bind(profile.ecc).bind(profile.compressed).execute(&mut *tx).await?.rows_affected();
+            let added=query("INSERT INTO entries(id,chat,mid,author,revision,origin,wrapped,pending,media,dialog,ecc,compressed,missing_media,bundle_bytes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(origin,chat,mid,revision) DO NOTHING").bind(&id).bind(chat).bind(mid).bind(author).bind(revision).bind(origin).bind(wrapped).bind(pending).bind(media).bind(dialog).bind(profile.ecc).bind(profile.compressed).bind(missing_media).bind(bundle_bytes).execute(&mut *tx).await?.rows_affected();
             if added > 0 && !space {
                 tx.rollback().await?;
                 return Ok(json!({"error":"capacity"}));

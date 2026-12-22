@@ -311,21 +311,19 @@ pub async fn handle(
             return crate::dialog::handle(db, uid, command, output).await;
         }
         "overview" if fields.dialogs => {
-            type Summary = (i64, Option<Vec<u8>>, i64, i64, bool, Option<i64>);
-            let rows: Vec<Summary> = query_as(
-                "SELECT e.chat,s.label,count(*),max(e.created),max(e.media),s.days
-                 FROM live_entries e LEFT JOIN sources s ON s.chat=e.chat
-                 WHERE e.dialog
-                 AND (?1=0 OR e.chat=?1)
-                 GROUP BY e.chat ORDER BY max(e.created) DESC,e.chat LIMIT 7 OFFSET ?2",
-            )
-            .bind(chat)
-            .bind(offset)
-            .fetch_all(db)
-            .await?;
-            let rows:Vec<_>=rows.into_iter().map(|(chat,label,count,last,media,days)|{
-                json!({"chat":chat,"label":read_label(chat,label),"count":count,"last":last,"media":media,"days":days})
-            }).collect();
+            let summaries: Vec<(i64, Option<Vec<u8>>, String)> =
+                query_as(include_str!("dialog_stats.sql"))
+                    .bind(chat)
+                    .bind(offset)
+                    .fetch_all(db)
+                    .await?;
+            let mut rows = Vec::new();
+            for (chat, label, stats) in summaries {
+                let mut row: Value = serde_json::from_str(&stats)?;
+                row["chat"] = json!(chat);
+                row["label"] = json!(read_label(chat, label));
+                rows.push(row);
+            }
             return Ok(json!({"rows":rows}));
         }
         "overview" => {

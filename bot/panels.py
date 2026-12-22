@@ -189,6 +189,68 @@ async def archive(uid, root, op, args, show):
     return await show(title, rows, "item:" + event if history else "home")
 
 
+def coverage(row):
+    if row.get("missing_files") or row.get("missing_edits"):
+        return "🟠", tr("Есть пропуски", "Known gaps")
+    if row.get("unknown", 1):
+        return "⚪", tr("Неполные данные о вложениях", "Attachment history incomplete")
+    return "🟢", tr("Известных пропусков нет", "No known gaps")
+
+
+def dialog_stats(row, cfg, info):
+    icon, status = coverage(row)
+    if "messages" not in row:
+        return tr("Статистика недоступна", "Statistics unavailable")
+    count, incoming = row["messages"], row["incoming"]
+    first, last = [
+        datetime.fromtimestamp(row[key], UTC).strftime("%d.%m.%Y %H:%M")
+        for key in ("first", "last")
+    ]
+    lines = [f"{icon} {status}"]
+    if row["paused"] or not (
+        cfg["dialog"] and info.get("enabled") and info.get("connected")
+    ):
+        lines.append(tr("⏸ Запись приостановлена", "⏸ Recording paused"))
+    lines += [
+        tr("Без файла", "Missing attachments") + f" · {row['missing_files']}",
+        tr("Недоступные правки", "Missing edits") + f" · {row['missing_edits']}",
+    ]
+    if row["unknown"]:
+        lines.append(
+            tr("Версии без проверки вложений", "Versions without attachment checks")
+            + f" · {row['unknown']}"
+        )
+    lines += [
+        tr(
+            "Учтены только полученные и сохранённые версии.",
+            "Only received and retained versions are counted.",
+        ),
+        "",
+        tr("📊 Сообщения", "📊 Messages") + f" · {count}",
+        tr(
+            f"↓ Входящие {incoming} · ↑ Исходящие {count - incoming}",
+            f"↓ Incoming {incoming} · ↑ Outgoing {count - incoming}",
+        ),
+        tr("Отмечено удалёнными", "Marked deleted") + f" · {row['deleted']}",
+        tr("Всего версий", "Total versions") + f" · {row['count']}",
+        tr("Вложения во всех версиях", "Attachments across versions")
+        + f" · {row['media']}",
+    ]
+    if row["measured"]:
+        size = row["bytes"]
+        volume = (
+            f"{size / 1048576:.2f} MiB" if size >= 1048576 else f"{size / 1024:.1f} KiB"
+        )
+        lines.append(
+            tr("Объём до шифрования", "Size before encryption")
+            + f" · {volume} ({row['measured']}/{row['count']})"
+        )
+    else:
+        lines.append(tr("Объём неизвестен", "Size unknown"))
+    lines.append(tr("Получено", "Received") + f" · {first} – {last} UTC")
+    return "\n".join(lines)
+
+
 async def dialogs(uid, offset, cfg, info, show):
     saved = (await rpc(uid, "overview", dialogs=True, offset=offset))["rows"]
     enabled = cfg["dialog"]
@@ -223,8 +285,8 @@ async def dialogs(uid, offset, cfg, info, show):
     if saved:
         lines.append(
             tr(
-                "Выберите диалог, чтобы получить файл здесь. В группу переписка не отправляется.",
-                "Choose a dialog to get its file here. Conversations are never sent to the group.",
+                "Выберите диалог для статистики и выгрузки.\n🟢 Нет известных пропусков · 🟠 Есть пропуски · ⚪ Не все версии проверены",
+                "Select a dialog for statistics and export.\n🟢 No known gaps · 🟠 Known gaps · ⚪ Incomplete checks",
             )
         )
     elif offset:
@@ -244,7 +306,7 @@ async def dialogs(uid, offset, cfg, info, show):
         rows.append(
             [
                 (
-                    f"📥 {clean(item['label'], chat)} · {stamp}",
+                    f"{coverage(item)[0]} {clean(item['label'], chat)} · {item.get('messages', item['count'])} · {stamp}",
                     f"download:{chat}:{offset}",
                 )
             ]
