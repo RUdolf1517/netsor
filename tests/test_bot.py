@@ -43,7 +43,7 @@ class Telegram(unittest.IsolatedAsyncioTestCase):
                 json.loads(z.read("metadata.json"))["filename"], "test.bin"
             )
         self.assertTrue(board(b'[Event "Test"]\n\n1. e4 e5 *\n').startswith(b"\x89PNG"))
-        self.assertEqual(len(keyboard(HOME).inline_keyboard), 3)
+        self.assertEqual(len(keyboard(HOME).inline_keyboard), 4)
         self.assertEqual(command("/days 10"), "ask:set:retention_days:10")
 
     def test_privacy(self):

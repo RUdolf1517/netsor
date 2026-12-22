@@ -19,7 +19,7 @@ from aiogram.types import BufferedInputFile, InlineKeyboardButton, InlineKeyboar
 from . import commands, health, inbox, receipts
 from .i18n import select, tr
 from .ipc import QuotaExceeded, rpc
-from .menu import command, date, group, menu
+from .menu import date, group, menu, private_action
 from .records import attachment, board, capture
 
 UPDATES = [
@@ -94,7 +94,7 @@ async def process(bot, owner, u):
             await menu(bot, owner, owner, "inbox")
             return
         if u.message:
-            await menu(bot, owner, m.from_user.id, command(m.text))
+            await menu(bot, owner, m.from_user.id, private_action(m.from_user.id, owner, m.text))
     elif m.chat.type in ("group", "supergroup"):
         if (m.text or "").startswith("/"):
             if u.message:
